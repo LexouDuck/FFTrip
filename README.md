@@ -1,0 +1,160 @@
+# fftrip — batch map ripper for Final Fantasy Tactics (PS1)
+
+Rips every 3D battle map of the PlayStation version of *Final Fantasy Tactics* into
+ready-to-upload folders, one per map, each containing
+
+| file | contents |
+|---|---|
+| `<name>.gltf` + `<name>.bin` | glTF 2.0: node `map` (the map) + `animated_mesh_N` (the map's moving parts, placed as the map loads), unlit materials |
+| `<name>.dae` | COLLADA 1.4.1, same content |
+| `<name>.obj` / `.mtl` | Wavefront OBJ, one object per part |
+| `<name>_texNN.png` | the map's texture coloured with palette NN, one PNG per palette the map uses (shared by all three formats) |
+| `<name>_texNN_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): texture NN as it looks on frame FF of animation AA |
+
+and a `manifest.tsv` listing every model (map number and name, state, polygon counts,
+palettes, background gradient colours, which disc files it came from).
+
+The glTF references its textures as the PNG files beside it rather than containing them,
+since The Models Resource wants textures as separate files. Keep the PNGs next to the
+`.gltf`/`.bin` when moving them. `--embed-textures` puts them inside the `.bin` as well.
+
+No GUI and no Blender needed: plain Python 3.9+ with `numpy` and `Pillow`.
+
+## Install
+
+```
+pip install numpy pillow
+```
+
+## Usage
+
+```
+python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps
+python fftrip.py "Final Fantasy Tactics.bin" -o fft_maps --only 1,56,85     # some maps only
+python fftrip.py "Final Fantasy Tactics.bin.ecm" -o fft_maps                # ECM images work too
+python fftrip.py path/to/MAP -o fft_maps                                   # an extracted MAP folder
+python fftrip.py "Final Fantasy Tactics.cue" --dump MAP                    # copy the MAP folder out (+ lba.tsv)
+```
+
+Inputs can be `.cue`, raw `.bin` (2352-byte sectors), `.iso`, `.bin.ecm` (decoded to a
+temporary `.bin` first, which needs as much free space as the `.bin`), or the disc's `MAP` folder already extracted.
+`.chd` / `.pbp` images must be converted to `.bin/.cue` first (e.g. `chdman extractcd`).
+
+| option | effect |
+|---|---|
+| `--only N,N,...` | only these map numbers (see `map_names.tsv`) |
+| `--states all\|default` | `all` (default): also write the other states of a map that look different (see below); `default`: only the state a map loads in |
+| `--scale S` | metres per game unit (default 1/28: one tile = 1 m) |
+| `--embed-textures` | also put the textures inside the `.bin` |
+| `--single-sided` | don't mark the materials double-sided |
+| `--no-anim-meshes` | leave out the animated mesh parts |
+| `--no-tex-anim` | don't write texture-animation frame PNGs |
+| `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
+| `--dump DIR` | copy the disc's MAP folder into DIR with an `lba.tsv`, and stop |
+| `-v` | note in the manifest how well the polygon winding matches the stored normals |
+
+## Output layout
+
+```
+fft_maps/
+  manifest.tsv
+  MAP001_At_Main_Gate_of_Igros_Castle/
+      MAP001_At_Main_Gate_of_Igros_Castle.{gltf,bin,dae,obj,mtl}  + _tex00.png, _tex01.png ...
+      MAP001_At_Main_Gate_of_Igros_Castle_night.{gltf,bin,dae,obj,mtl} + _night_tex00.png ...
+  MAP056_Orbonne_Monastery/
+  ...
+```
+
+Folder and file names are the map number plus the battlefield name the game's debug menu
+gives it, from `map_names.tsv` (edit it to rename things; maps it doesn't name are just
+`MAPnnn`).
+
+### Map states
+
+A map can come in several states: room arrangements (e.g. with and without furniture),
+day / night, and weather. Each state can bring its own texture and its own palettes,
+geometry, lighting… (anything a state doesn't have is taken from the initial state, as the
+game does). Every state that turns out **different** from the ones already written (other
+geometry, other textures or palettes) is written to the map's folder with a suffix:
+`_night`, `_arr1`, `_weather-light`, `_night_weather-heavy`… Night versions mostly differ
+by their palettes. States that only change the lighting or weather effects (neither is part
+of the models) come out identical and are only listed in the manifest
+("identical to …, not written").
+
+## What it rips (and doesn't)
+
+FFT's 3D models are its maps: every battlefield, plus the cutscene-only and unused ones
+(116 named maps plus a few unnamed). Characters and monsters are sprites, the world map is
+a flat image, and spell effects are sprites and particles drawn by effect code (no stored
+meshes are documented for them), so the maps are what there is to rip as models.
+
+Per map, from the mesh files:
+
+* the **primary mesh**: textured triangles and quads (quads are split in two) and the
+  untextured polygons, which the game always draws black (material `untextured_black`);
+* the **animated meshes** (up to 8 per map: drawbridges, doors, moving platforms…) as
+  separate parts, placed at the first keyframe of their first animation, as
+  [GaneshaDx](https://github.com/Garmichael/GaneshaDx)'s glTF export does. Their movement
+  itself isn't exported;
+* the texture (256×1024, 4 bits per pixel, four 256×256 pages stacked) coloured with each of
+  the 16 palettes the map uses. Colour `0x0000` is transparent (alpha mask);
+* texture animations: UV animations (a rectangle of the texture replaced by frames taken from
+  elsewhere in it) and palette animations (a palette replaced by a sequence of palettes).
+  The main PNGs show the first frame, as the game does when the map loads; each frame is
+  also written as `_texNN_animAA_frameFF.png` (repeated frames skipped).
+
+Not exported: terrain data (the gameplay tiles: heights, surface types), lighting (three
+directional lights + ambient, which the game applies per vertex; the materials are unlit
+and the normals are kept), the background gradient (its colours are in the manifest), and
+which polygons the game hides from which camera angle.
+
+### Conventions
+
+* Y up, right-handed. Positions are the game's `(-x, -y, z)` (the same view as GaneshaDx),
+  i.e. a 180° turn of the raw data, so nothing is mirrored.
+* Units: 1 m = 28 game units by default, so a tile is 1 m wide and one height step
+  (12 units) is 0.43 m.
+* Materials are double-sided by default (`--single-sided` turns that off), so no wall
+  goes missing whichever way it faces. Each triangle is wound counter-clockwise around the normal the game stores for its polygon
+  (polygons without a stored normal follow the map's majority), and those normals are
+  exported.
+* UVs are exact: texel coordinates / (256, 1024).
+
+## How it works
+
+The disc's `MAP` folder holds, per map, a `MAPnnn.GNS` index and the files it points to by
+CD sector: texture files (always 131072 bytes) and mesh files. fftrip reads the ISO9660
+file system of the disc image to find them, reads each GNS row (type, arrangement,
+day/night, weather, sector) and builds every state from the rows that apply to it.
+Formats follow the [FFHacktics wiki](https://ffhacktics.com/wiki/Maps) (Maps/GNS,
+Maps/Mesh, Maps/Texture) and GaneshaDx's reader:
+
+* mesh file: a 196-byte header of pointers; `0x40` primary mesh, `0x44` palettes,
+  `0x64` lights and background, `0x6C` texture animations, `0x70` palette-animation frames,
+  `0x8C` mesh-animation keyframes, `0x90`–`0xAC` animated meshes 1–8;
+* polygon block: 4 counts, then all positions (s16 xyz), the textured polygons' normals
+  (s16, 1.0 = 4096), their texture data (u,v per corner + palette + page), then data not
+  needed here.
+
+With an extracted MAP folder (no disc), files are matched to GNS rows through the
+`lba.tsv` that `--dump` writes; without it, as GaneshaDx does (a map's numbered files in
+order = its rows in sector order; textures and meshes matched separately by size).
+
+## Files
+
+| file | |
+|---|---|
+| `fftrip.py` | command line, input handling, model building, textures |
+| `fftmap.py` | GNS / mesh / texture parsing, map states |
+| `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
+| `discimage.py`, `ecm.py` | disc image reading, ECM decoding (from FF9rip) |
+| `map_names.tsv` | map numbers → names |
+| `tools/make_test_disc.py` | builds a small synthetic disc image to test with (needs `pycdlib`) |
+| `tools/render_gltf.py` | software-renders a ripped `.gltf` to a PNG, for checking |
+
+The War of the Lions (PSP) uses the same map format, but keeps the files inside
+`fftpack.bin`; it isn't supported.
+
+## License
+
+GPL-3.0, like FF9rip and GaneshaDx.

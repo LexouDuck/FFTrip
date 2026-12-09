@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+sotn_models/
+*.zip
