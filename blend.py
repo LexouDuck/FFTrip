@@ -207,7 +207,12 @@ def make_blend(job):
                 img.pack()
             else:
                 img.filepath = "//" + os.path.relpath(bpy.path.abspath(img.filepath), folder).replace(os.sep, "/")
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(job["blend"]), compress=True)
+    # replacing a file makes Blender keep the old one as .blend1: remove it first
+    out = os.path.abspath(job["blend"])
+    for f in (out, out + "1"):
+        if os.path.exists(f):
+            os.remove(f)
+    bpy.ops.wm.save_as_mainfile(filepath=out, compress=True)
     if job.get("temp_gltf"):
         for f in (job["gltf"], job["gltf"][:-5] + ".bin"):
             if os.path.exists(f):
