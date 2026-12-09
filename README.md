@@ -8,8 +8,8 @@ ready-to-upload folders, one per map, each containing
 | `<name>.gltf` + `<name>.bin` | glTF 2.0: node `map` (the map) + `animated_mesh_N` (the map's moving parts, placed as the map loads), unlit materials |
 | `<name>.dae` | COLLADA 1.4.1, same content |
 | `<name>.obj` / `.mtl` | Wavefront OBJ, one object per part |
-| `<name>_texNN.png` | the map's texture coloured with palette NN, one PNG per palette the map uses (shared by all three formats) |
-| `<name>_texNN_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): the rectangle of texture NN that animation AA changes, as it looks on the animation's FFth distinct frame |
+| `<name>_tex.png` | the map's texture, each tile in its own palette (shared by all three formats; see below) |
+| `<name>_tex_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): the rectangle of the texture that animation AA changes, as it looks on the animation's FFth distinct frame (`_partN_` when it changes several rectangles) |
 | `<name>.blend` | with `--blend`: the model in Blender, with its texture animations playing |
 
 and a `manifest.tsv` listing every model (map number and name, state, polygon counts,
@@ -49,6 +49,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--states all\|default` | `all` (default): also write the other states of a map that look different (see below); `default`: only the state a map loads in |
 | `--scale S` | metres per game unit (default 1/28: one tile = 1 m) |
 | `--embed-textures` | also put the textures inside the `.bin` |
+| `--palette-textures` | one texture per palette used (`_texNN.png`: the whole tileset in palette NN) instead of one per map |
 | `--double-sided` | make every polygon double-sided (leaving out the back-side twins, see below) |
 | `--no-anim-meshes` | leave out the animated mesh parts |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
@@ -89,8 +90,8 @@ With `--no-gltf`, the `.gltf` is only written for Blender to read and deleted af
 fft_maps/
   manifest.tsv
   MAP001_At_Main_Gate_of_Igros_Castle/
-      MAP001_At_Main_Gate_of_Igros_Castle.{gltf,bin,dae,obj,mtl}  + _tex00.png, _tex01.png ...
-      MAP001_At_Main_Gate_of_Igros_Castle_night.{gltf,bin,dae,obj,mtl} + _night_tex00.png ...
+      MAP001_At_Main_Gate_of_Igros_Castle.{gltf,bin,dae,obj,mtl}  + _tex.png, _tex_anim00_frame00.png ...
+      MAP001_At_Main_Gate_of_Igros_Castle_night.{gltf,bin,dae,obj,mtl} + _night_tex.png ...
   MAP056_Orbonne_Monastery/
   ...
 ```
@@ -126,14 +127,21 @@ Per map, from the mesh files:
   separate parts, placed at the first keyframe of their first animation, as
   [GaneshaDx](https://github.com/Garmichael/GaneshaDx)'s glTF export does. Their movement
   itself isn't exported;
-* the texture (256×1024, 4 bits per pixel, four 256×256 pages stacked) coloured with each of
-  the 16 palettes the map uses. Colour `0x0000` is transparent (alpha mask);
+* the texture (256×1024, 4 bits per pixel, four 256×256 pages stacked), which each polygon
+  colours with one of 16 palettes. Since almost every texel is only ever used with one
+  palette (98% of them), fftrip makes a single texture per map, like a tilemap with a
+  palette per tile: each texel in the colours of the polygons that use it, texels no polygon
+  uses left transparent. The few tiles also used with another palette are copied, in that
+  palette, into unused space of the texture, and those polygons' UVs point to the copy. The
+  texture is 256 pixels wide and 512 to 1024 tall (its empty pages at the end are left out).
+  `--palette-textures` gives the previous layout instead: the whole 256×1024 tileset once
+  per palette used, with the UVs as in the game. Colour `0x0000` is transparent (alpha mask);
 * texture animations: UV animations (a rectangle of the texture replaced by frames taken from
   elsewhere in it) and palette animations (a palette replaced by a sequence of palettes).
   Looping animations (water, waterfalls, torches…) play by themselves: the main PNGs show
   their first frame, as the game does when the map loads. The others only play on a scripted
   event (a gate opening, a switch…): the main PNGs show the texture as stored. The frames of
-  both kinds are also written as `_texNN_animAA_frameFF.png`, cropped to what they change
+  both kinds are also written as `_tex_animAA_frameFF.png`, cropped to what they change
   (see above).
 
 Not exported: terrain data (the gameplay tiles: heights, surface types), lighting (three

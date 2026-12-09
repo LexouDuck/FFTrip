@@ -479,7 +479,8 @@ def rip_map(source, gns_name, names, args, manifest):
             continue
         name = folder_name + state_name(state)
         ts = textures.TexState(st)
-        built = build_model(st, name, args.scale, args.double_sided, not args.no_anim_meshes)
+        built = build_model(st, name, args.scale, args.double_sided, not args.no_anim_meshes,
+                            textures.palette_layout if args.palette_textures else textures.composite_layout)
         if built is None:
             print(f"  {name}: no polygons, skipped")
             continue
@@ -547,6 +548,9 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0 / UNIT,
                     help=f"metres per game unit (default 1/{UNIT}: one tile = 1 m)")
     ap.add_argument("--embed-textures", action="store_true", help="put the textures inside the .bin")
+    ap.add_argument("--palette-textures", action="store_true",
+                    help="one texture per palette (the whole tileset in that palette) instead of one "
+                         "texture per map")
     ap.add_argument("--double-sided", action="store_true",
                     help="make every polygon double-sided (and leave out the back-side twins the game "
                          "uses for that); by default they're single-sided, as in the game")

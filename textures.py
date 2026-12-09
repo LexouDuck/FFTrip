@@ -149,6 +149,93 @@ def palette_layout(keys):
     return lay
 
 
+def _merge(rects):
+    """Merge overlapping (v0, v1, u0, u1) rectangles into their bounding boxes."""
+    rects = [list(r) for r in rects]
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(rects)):
+            for j in range(i + 1, len(rects)):
+                a, b = rects[i], rects[j]
+                if a[0] < b[1] and b[0] < a[1] and a[2] < b[3] and b[2] < a[3]:
+                    rects[i] = [min(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), max(a[3], b[3])]
+                    del rects[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [tuple(r) for r in rects]
+
+
+def _free_spot(occupied, h, w):
+    """Top-left (y, x) of the first h x w rectangle with nothing in it, or None."""
+    H, W = occupied.shape
+    if h > H or w > W:
+        return None
+    sat = np.zeros((H + 1, W + 1), np.int32)
+    sat[1:, 1:] = occupied.cumsum(0).cumsum(1)
+    sums = sat[h:, w:] - sat[:-h, w:] - sat[h:, :-w] + sat[:-h, :-w]
+    free = np.argwhere(sums == 0)
+    return tuple(free[0]) if len(free) else None
+
+
+def composite_layout(keys):
+    """One texture for the whole map, like a tilemap with a palette per tile: every texel is
+    coloured with the palette of the polygons that use it. The few regions also used with
+    another palette are copied, in their own palette, into empty space (the texture grows if
+    there's none left) and their polygons' UVs moved there."""
+    regions = sorted({tuple(k) for k in keys.tolist()})
+    votes = np.zeros((16, TEX_H, TEX_W), np.int32)
+    for p, v0, v1, u0, u1 in regions:
+        votes[p, v0:v1, u0:u1] += 1
+    claimed = votes.any(0)
+    owner = np.where(claimed, votes.argmax(0), -1)
+    img = OutImage("_tex", "texture")
+    img.srcpal[:] = owner
+    lay = Layout()
+    lay.images.append(img)
+    clash = {}
+    for k in regions:
+        p, v0, v1, u0, u1 = k
+        if (owner[v0:v1, u0:u1] == p).all():
+            img.used[v0:v1 + 1, u0:u1 + 1] = True
+            lay.place[k] = (0, 0, 0)
+        else:
+            clash.setdefault(p, []).append(k)
+    occupied = claimed.copy()
+    copies = []
+    for p, ks in clash.items():
+        for r in _merge([(v0, min(v1 + 1, TEX_H), u0, min(u1 + 1, TEX_W)) for _, v0, v1, u0, u1 in ks]):
+            copies.append((p, r, [k for k in ks if r[0] <= k[1] and k[2] <= r[1] and r[2] <= k[3] and k[4] <= r[3]]))
+    copies.sort(key=lambda c: -(c[1][1] - c[1][0]) * (c[1][3] - c[1][2]))
+    for n, (p, (v0, v1, u0, u1), ks) in enumerate(copies, 1):
+        h, w = v1 - v0, u1 - u0
+        spot = _free_spot(occupied, h, w)
+        if spot is None:                               # grow the texture by h rows
+            spot = (img.height, 0)
+            grow = OutImage("", "", h)
+            for a in ("srcpal", "srcv", "srcu", "used", "block"):
+                setattr(img, a, np.concatenate([getattr(img, a), getattr(grow, a)]))
+            occupied = np.concatenate([occupied, np.zeros((h, TEX_W), bool)])
+        y, x = spot
+        img.srcpal[y:y + h, x:x + w] = p
+        img.srcv[y:y + h, x:x + w] = np.arange(v0, v1)[:, None]
+        img.srcu[y:y + h, x:x + w] = np.arange(u0, u1)[None, :]
+        img.used[y:y + h, x:x + w] = True
+        img.block[y:y + h, x:x + w] = n
+        occupied[y:y + h, x:x + w] = True
+        for k in ks:
+            lay.place[k] = (0, x - u0, y - v0)
+    # leave out the empty 256-row pages at the end
+    rows = np.nonzero((img.srcpal >= 0).any(1))[0]
+    h = max(256, -(-(int(rows[-1]) + 1 if len(rows) else 1) // 256) * 256)
+    if h < img.height:
+        for a in ("srcpal", "srcv", "srcu", "used", "block"):
+            setattr(img, a, getattr(img, a)[:h])
+    return lay
+
+
 # --------------------------------------------------------------------------- images and animations
 
 def _bbox(mask):
