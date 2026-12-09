@@ -46,7 +46,8 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--states all\|default` | `all` (default): also write the other states of a map that look different (see below); `default`: only the state a map loads in |
 | `--scale S` | metres per game unit (default 1/28: one tile = 1 m) |
 | `--embed-textures` | also put the textures inside the `.bin` |
-| `--single-sided` | don't mark the materials double-sided |
+| `--single-sided` | make every polygon single-sided, see-through ones included |
+| `--double-sided` | make every polygon double-sided |
 | `--no-anim-meshes` | leave out the animated mesh parts |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
 | `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
@@ -116,8 +117,11 @@ which polygons the game hides from which camera angle.
   i.e. a 180° turn of the raw data, so nothing is mirrored.
 * Units: 1 m = 28 game units by default, so a tile is 1 m wide and one height step
   (12 units) is 0.43 m.
-* Materials are double-sided by default (`--single-sided` turns that off), so no wall
-  goes missing whichever way it faces. Each triangle is wound counter-clockwise around the normal the game stores for its polygon
+* Polygons are single-sided, so that rooms and walls can be seen into from the outside
+  (the game itself hides walls depending on the camera angle). Polygons whose texture has
+  see-through texels (fences, gates, railings, foliage, banners) are double-sided instead,
+  in materials named `palNN_doublesided`. `--single-sided` / `--double-sided` make every
+  polygon one or the other. Each triangle is wound counter-clockwise around the normal the game stores for its polygon
   (polygons without a stored normal follow the map's majority), and those normals are
   exported.
 * UVs are exact: texel coordinates / (256, 1024).

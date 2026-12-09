@@ -71,8 +71,10 @@ def _sorted_keys(model):
 
 
 def write_textures(folder, model):
+    done = set()
     for mat in model.materials.values():
-        if mat["texture"] is not None:
+        if mat["texture"] is not None and mat["file"] not in done:
+            done.add(mat["file"])
             save_png(os.path.join(folder, mat["file"]), mat["texture"])
 
 

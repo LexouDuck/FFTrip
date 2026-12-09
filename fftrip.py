@@ -240,9 +240,24 @@ def _weld(pos, nrm, uv):
                 tris=inv.reshape(-1, 3).astype(np.uint32))
 
 
-def build_part(g, default_sign, scale):
+def cutout_flags(uv, pal, holes):
+    """Per textured triangle: does the texture area it uses have transparent texels?
+    uv: (T,3,2) atlas texel coordinates, holes: (16, 1025, 257) summed-area tables of the
+    transparent texels of each palette."""
+    lo = np.floor(uv.min(1)).astype(int)
+    hi = np.ceil(uv.max(1)).astype(int)
+    hi = np.maximum(hi, lo + 1)                    # the far edge's texels aren't drawn
+    u0, v0 = np.clip(lo[:, 0], 0, 256), np.clip(lo[:, 1], 0, 1024)
+    u1, v1 = np.clip(hi[:, 0], 0, 256), np.clip(hi[:, 1], 0, 1024)
+    n = holes[pal, v1, u1] - holes[pal, v0, u1] - holes[pal, v1, u0] + holes[pal, v0, u0]
+    return n > 0
+
+
+def build_part(g, default_sign, scale, sides="auto", holes=None):
     """Primitives {material key: prim} of one mesh part, wound counter-clockwise around the
-    normal stored for each polygon (polygons without a usable normal follow the map's majority)."""
+    normal stored for each polygon (polygons without a usable normal follow the map's majority).
+    Textured keys are ("pal", palette, double-sided): with sides="auto", polygons whose texture
+    has see-through texels (fences, gates, foliage) are double-sided, the others single-sided."""
     prims = {}
     if len(g.tex_pos):
         v = g.votes()
@@ -254,9 +269,15 @@ def build_part(g, default_sign, scale):
         ln = np.linalg.norm(nrm, axis=2, keepdims=True)
         nrm = np.where(ln > 1e-6, nrm / np.maximum(ln, 1e-12), fn[:, None, :])
         uvn = uv / np.array([256.0, 1024.0])
+        if sides == "auto" and holes is not None:
+            two = cutout_flags(g.tex_uv, g.tex_pal, holes)
+        else:
+            two = np.full(len(g.tex_pal), sides == "double")
         for p in np.unique(g.tex_pal):
-            sel = g.tex_pal == p
-            prims[("pal", int(p))] = _weld(pos[sel] * scale, nrm[sel], uvn[sel])
+            for ds in (False, True):
+                sel = (g.tex_pal == p) & (two == ds)
+                if sel.any():
+                    prims[("pal", int(p), ds)] = _weld(pos[sel] * scale, nrm[sel], uvn[sel])
     if len(g.black_pos):
         pos = g.black_pos.copy()
         if default_sign < 0:
@@ -278,27 +299,45 @@ def _paste_frame(indices, anim, k):
     return True
 
 
-def texture_sets(st, used_pals, uv_boxes, want_frames):
+class TexState:
+    """A map state's texture as the game shows it when the map loads (looping animations at
+    their first frame), its effective palettes, and its texture animations."""
+
+    def __init__(self, st):
+        self.st = st
+        base_idx = st.texture.copy()
+        uv_anims, pal_anims = [], []
+        for i, row in enumerate(st.tex_anims or []):
+            kind = fftmap.tex_anim_kind(row)
+            if kind == "uv":
+                a = fftmap.uv_anim(row)
+                if a["frames"] and a["frame_pos"]:
+                    uv_anims.append((i, a))
+                    if a["looping"]:
+                        _paste_frame(base_idx, a, 0)       # what the game shows from the first frame
+            elif kind == "palette":
+                pal_anims.append((i, fftmap.pal_anim(row)))
+        palettes = st.palettes if st.palettes is not None else np.zeros((16, 16), np.uint16)
+        eff = {p: palettes[p] for p in range(16)}
+        for i, a in pal_anims:
+            if a["looping"] and st.pal_anim_frames is not None and a["start"] < len(st.pal_anim_frames):
+                eff[a["palette"]] = st.pal_anim_frames[a["start"]]
+        self.base_idx, self.eff, self.uv_anims, self.pal_anims = base_idx, eff, uv_anims, pal_anims
+
+    def holes(self):
+        """Summed-area tables (16, 1025, 257) of each palette's transparent texels."""
+        out = np.zeros((16, 1025, 257), np.int32)
+        for p in range(16):
+            mask = (np.asarray(self.eff[p]) == 0)[self.base_idx]
+            out[p, 1:, 1:] = mask.cumsum(0).cumsum(1)
+        return out
+
+
+def texture_sets(ts, used_pals, uv_boxes, want_frames):
     """Base RGBA texture per used palette, and texture-animation frames
     [(palette, anim index, frame, rgba)]."""
-    base_idx = st.texture.copy()
-    uv_anims, pal_anims = [], []
-    for i, row in enumerate(st.tex_anims or []):
-        kind = fftmap.tex_anim_kind(row)
-        if kind == "uv":
-            a = fftmap.uv_anim(row)
-            if a["frames"] and a["frame_pos"]:
-                uv_anims.append((i, a))
-                if a["looping"]:
-                    _paste_frame(base_idx, a, 0)       # what the game shows from the first frame
-        elif kind == "palette":
-            pal_anims.append((i, fftmap.pal_anim(row)))
-    palettes = st.palettes if st.palettes is not None else np.zeros((16, 16), np.uint16)
-    pal_frames = st.pal_anim_frames
-    eff = {p: palettes[p] for p in range(16)}
-    for i, a in pal_anims:
-        if a["looping"] and pal_frames is not None and a["start"] < len(pal_frames):
-            eff[a["palette"]] = pal_frames[a["start"]]     # what the game shows from the first frame
+    base_idx, eff, uv_anims, pal_anims = ts.base_idx, ts.eff, ts.uv_anims, ts.pal_anims
+    pal_frames = ts.st.pal_anim_frames
     base = {p: fftmap.palette_rgba(eff[p])[base_idx] for p in used_pals}
     frames = []
     if not want_frames:
@@ -340,7 +379,7 @@ def texture_sets(st, used_pals, uv_boxes, want_frames):
 
 # --------------------------------------------------------------------------- one map state -> model
 
-def build_model(st, name, scale, double_sided, anim_meshes=True):
+def build_model(st, name, scale, sides="auto", anim_meshes=True, holes=None):
     parts = []
     if st.primary is not None:
         parts.append(("map", PolyGroups(st.primary, None)))
@@ -355,7 +394,7 @@ def build_model(st, name, scale, double_sided, anim_meshes=True):
     default_sign = -1 if (votes < 0).sum() > (votes > 0).sum() else 1
     objects, used, uv_boxes = [], set(), {}
     for oname, g in parts:
-        prims = build_part(g, default_sign, scale)
+        prims = build_part(g, default_sign, scale, sides, holes)
         objects.append((oname, prims))
         used.update(k[1] for k in prims if k != "black")
         if len(g.tex_uv):
@@ -368,10 +407,11 @@ def build_model(st, name, scale, double_sided, anim_meshes=True):
         for k in prims:
             if k == "black":
                 materials[k] = dict(name="untextured_black", texture=None, file=None,
-                                    colour=(0.0, 0.0, 0.0), double_sided=double_sided)
+                                    colour=(0.0, 0.0, 0.0), double_sided=sides == "double")
             else:
-                materials[k] = dict(name=f"pal{k[1]:02d}", texture=None, file=f"{name}_tex{k[1]:02d}.png",
-                                    colour=(1.0, 1.0, 1.0), double_sided=double_sided)
+                materials[k] = dict(name=f"pal{k[1]:02d}" + ("_doublesided" if k[2] and sides == "auto" else ""),
+                                    texture=None, file=f"{name}_tex{k[1]:02d}.png",
+                                    colour=(1.0, 1.0, 1.0), double_sided=k[2])
     objs = []
     for oname, prims in objects:
         objs.append((oname, [dict(material=k, **prims[k])
@@ -427,12 +467,15 @@ def rip_map(source, gns_name, names, args, manifest):
         if st is None:
             continue
         name = folder_name + state_name(state)
-        built = build_model(st, name, args.scale, not args.single_sided, not args.no_anim_meshes)
+        ts = TexState(st)
+        sides = "double" if args.double_sided else "single" if args.single_sided else "auto"
+        built = build_model(st, name, args.scale, sides, not args.no_anim_meshes,
+                            ts.holes() if sides == "auto" else None)
         if built is None:
             print(f"  {name}: no polygons, skipped")
             continue
         model, used, uv_boxes, stats = built
-        base, frames = texture_sets(st, used, uv_boxes, not args.no_tex_anim)
+        base, frames = texture_sets(ts, used, uv_boxes, not args.no_tex_anim)
         for k, mat in model.materials.items():
             if k != "black":
                 mat["texture"] = base[k[1]]
@@ -490,8 +533,11 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0 / UNIT,
                     help=f"metres per game unit (default 1/{UNIT}: one tile = 1 m)")
     ap.add_argument("--embed-textures", action="store_true", help="put the textures inside the .bin")
-    ap.add_argument("--single-sided", action="store_true",
-                    help="don't mark materials double-sided")
+    sided = ap.add_mutually_exclusive_group()
+    sided.add_argument("--single-sided", action="store_true",
+                       help="make every polygon single-sided (default: only see-through ones, like "
+                            "fences and gates, are double-sided)")
+    sided.add_argument("--double-sided", action="store_true", help="make every polygon double-sided")
     ap.add_argument("--no-anim-meshes", action="store_true", help="leave out the animated mesh parts")
     ap.add_argument("--no-tex-anim", action="store_true", help="don't write texture-animation frame PNGs")
     ap.add_argument("--no-gltf", action="store_true")
