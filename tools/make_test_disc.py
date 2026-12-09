@@ -76,9 +76,10 @@ def polys(tq, tt=(), uq=()):
 UP = [(0, -4096, 0)] * 4
 
 
+# The game's corner order is clockwise seen from a polygon's front (with y pointing down)
 def floor_quad(x, z, y, pal, page=0, u=0, v=0):
-    return ([(x, y, z), (x + 28, y, z), (x, y, z + 28), (x + 28, y, z + 28)], UP,
-            [(u, v), (u + 27, v), (u, v + 27), (u + 27, v + 27)], pal, page)
+    return ([(x, y, z), (x, y, z + 28), (x + 28, y, z), (x + 28, y, z + 28)], UP,
+            [(u, v), (u, v + 27), (u + 27, v), (u + 27, v + 27)], pal, page)
 
 
 def wall_quad(x, z, y0, y1):
@@ -107,7 +108,7 @@ def initial_mesh():
     tq.append(floor_quad(28, 0, -24, 1, 0, 0, 0))          # raised tile
     tq.append(wall_quad(28, 0, 0, -24))                      # its front wall
     tq.append(floor_quad(56, 56, -1, 4, 0, 64, 0))           # uses the UV animation canvas
-    tri = ([(0, -2, 0), (28, -2, 0), (0, -2, 28)], [(0, -4096, 0)] * 3, [(0, 0), (27, 0), (0, 27)], 1, 0)
+    tri = ([(0, -2, 0), (0, -2, 28), (28, -2, 0)], [(0, -4096, 0)] * 3, [(0, 0), (0, 27), (27, 0)], 1, 0)
     primary = polys(tq, tt=[tri], uq=[[(84, 0, 0), (112, 0, 0), (84, 0, 28), (112, 0, 28)]])
     door = polys([([(-14, -40, 0), (14, -40, 0), (-14, 0, 0), (14, 0, 0)], [(0, 0, -4096)] * 4,
                    [(0, 0), (27, 0), (0, 39), (27, 39)], 1, 0)])

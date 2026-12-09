@@ -180,14 +180,36 @@ def _triangulate(pos, quads):
     return [(0, 1, 2), (1, 3, 2)] if quads else [(0, 1, 2)]
 
 
-class PolyGroups:
-    """All triangles of one mesh part in view space (-x, -y, z), before orientation."""
+def _twins(groups):
+    """Per polygon of each (N,k,3) position array: True if an earlier polygon has the same
+    corners. The game draws only the front of polygons, and gives a polygon that must be seen
+    from both sides a twin with the opposite winding."""
+    seen, out = set(), []
+    for pos in groups:
+        flags = np.zeros(len(pos), bool)
+        for i, p in enumerate(pos):
+            key = tuple(sorted(map(tuple, p.tolist())))
+            flags[i] = key in seen
+            seen.add(key)
+        out.append(flags)
+    return out
 
-    def __init__(self, polys, xform):
+
+class PolyGroups:
+    """All triangles of one mesh part in view space (-x, -y, z), in the game's corner order.
+    With drop_twins, polygons that are the back side of an earlier one are left out."""
+
+    def __init__(self, polys, xform, drop_twins=False):
         tex_pos, tex_nrm, tex_uv, tex_pal = [], [], [], []
         black_pos = []
-        for pos, nrm, uv, pal, page in ((polys.tt_pos, polys.tt_nrm, polys.tt_uv, polys.tt_pal, polys.tt_page),
-                                        (polys.tq_pos, polys.tq_nrm, polys.tq_uv, polys.tq_pal, polys.tq_page)):
+        tex_sets = [(polys.tt_pos, polys.tt_nrm, polys.tt_uv, polys.tt_pal, polys.tt_page),
+                    (polys.tq_pos, polys.tq_nrm, polys.tq_uv, polys.tq_pal, polys.tq_page)]
+        black_sets = [polys.ut_pos, polys.uq_pos]
+        if drop_twins:
+            keep = [~t for t in _twins([s[0] for s in tex_sets] + black_sets)]
+            tex_sets = [tuple(a[k] for a in s) for s, k in zip(tex_sets, keep[:2])]
+            black_sets = [a[k] for a, k in zip(black_sets, keep[2:])]
+        for pos, nrm, uv, pal, page in tex_sets:
             if not len(pos):
                 continue
             atlas = uv.astype(np.float64)
@@ -197,7 +219,7 @@ class PolyGroups:
                 tex_nrm.append(nrm[:, tri])
                 tex_uv.append(atlas[:, tri])
                 tex_pal.append(pal)
-        for pos in (polys.ut_pos, polys.uq_pos):
+        for pos in black_sets:
             if len(pos):
                 for tri in _triangulate(pos, pos.shape[1] == 4):
                     black_pos.append(pos[:, tri])
@@ -211,18 +233,14 @@ class PolyGroups:
         self.tex_uv = cat(tex_uv, (0, 3, 2))           # texel coordinates in the 256x1024 atlas
         self.tex_pal = cat(tex_pal, (0,)).astype(int)
         self.black_pos = cat(black_pos, (0, 3, 3)) * flip
+        self.mirrored = False
         if xform is not None:
             m, t = xform
             self.tex_pos = self.tex_pos @ m.T + t
             self.black_pos = self.black_pos @ m.T + t
             r = m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)   # rotation part
             self.tex_nrm = self.tex_nrm @ r.T
-
-    def votes(self):
-        """+1 / -1 / 0 per textured triangle: does the (0,1,2) winding's right-hand normal agree
-        with the normals stored in the file?"""
-        geo = np.cross(self.tex_pos[:, 1] - self.tex_pos[:, 0], self.tex_pos[:, 2] - self.tex_pos[:, 0])
-        return np.sign(np.einsum("ij,ij->i", geo, self.tex_nrm.sum(1)))
+            self.mirrored = np.linalg.det(m) < 0
 
 
 def _face_normals(pos):
@@ -240,51 +258,36 @@ def _weld(pos, nrm, uv):
                 tris=inv.reshape(-1, 3).astype(np.uint32))
 
 
-def cutout_flags(uv, pal, holes):
-    """Per textured triangle: does the texture area it uses have transparent texels?
-    uv: (T,3,2) atlas texel coordinates, holes: (16, 1025, 257) summed-area tables of the
-    transparent texels of each palette."""
-    lo = np.floor(uv.min(1)).astype(int)
-    hi = np.ceil(uv.max(1)).astype(int)
-    hi = np.maximum(hi, lo + 1)                    # the far edge's texels aren't drawn
-    u0, v0 = np.clip(lo[:, 0], 0, 256), np.clip(lo[:, 1], 0, 1024)
-    u1, v1 = np.clip(hi[:, 0], 0, 256), np.clip(hi[:, 1], 0, 1024)
-    n = holes[pal, v1, u1] - holes[pal, v0, u1] - holes[pal, v1, u0] + holes[pal, v0, u0]
-    return n > 0
+def _front(mirrored):
+    """Corner order putting a triangle's front counter-clockwise (glTF, OBJ, COLLADA, Blender):
+    the game's order (0, 1, 2) is clockwise seen from the front in view space."""
+    return [0, 1, 2] if mirrored else [0, 2, 1]
 
 
-def build_part(g, default_sign, scale, sides="auto", holes=None):
-    """Primitives {material key: prim} of one mesh part, wound counter-clockwise around the
-    normal stored for each polygon (polygons without a usable normal follow the map's majority).
-    Textured keys are ("pal", palette, double-sided): with sides="auto", polygons whose texture
-    has see-through texels (fences, gates, foliage) are double-sided, the others single-sided."""
-    prims = {}
+def build_part(g, scale):
+    """Primitives {material key: prim} of one mesh part, with the game's winding (the game
+    culls back faces). Stored normals that point behind their polygon (the game uses some to
+    darken polygons) are turned around, so lit viewers don't show those polygons black.
+    Returns (prims, number of triangles, number of normals turned around)."""
+    prims, turned = {}, 0
+    order = _front(g.mirrored)
     if len(g.tex_pos):
-        v = g.votes()
-        flip = np.where(v == 0, default_sign, v) < 0
-        pos, nrm, uv = g.tex_pos.copy(), g.tex_nrm.copy(), g.tex_uv.copy()
-        for a in (pos, nrm, uv):
-            a[flip] = a[flip][:, [0, 2, 1]]
+        pos, nrm, uv = g.tex_pos[:, order], g.tex_nrm[:, order], g.tex_uv[:, order]
         fn = _face_normals(pos)
         ln = np.linalg.norm(nrm, axis=2, keepdims=True)
         nrm = np.where(ln > 1e-6, nrm / np.maximum(ln, 1e-12), fn[:, None, :])
+        back = np.einsum("ij,ikj->ik", fn, nrm) < -1e-6
+        nrm[back] *= -1
+        turned = int(back.any(1).sum())
         uvn = uv / np.array([256.0, 1024.0])
-        if sides == "auto" and holes is not None:
-            two = cutout_flags(g.tex_uv, g.tex_pal, holes)
-        else:
-            two = np.full(len(g.tex_pal), sides == "double")
         for p in np.unique(g.tex_pal):
-            for ds in (False, True):
-                sel = (g.tex_pal == p) & (two == ds)
-                if sel.any():
-                    prims[("pal", int(p), ds)] = _weld(pos[sel] * scale, nrm[sel], uvn[sel])
+            sel = g.tex_pal == p
+            prims[("pal", int(p))] = _weld(pos[sel] * scale, nrm[sel], uvn[sel])
     if len(g.black_pos):
-        pos = g.black_pos.copy()
-        if default_sign < 0:
-            pos = pos[:, [0, 2, 1]]
+        pos = g.black_pos[:, order]
         fn = np.repeat(_face_normals(pos)[:, None, :], 3, 1)
         prims["black"] = _weld(pos * scale, fn, np.zeros(pos.shape[:2] + (2,)))
-    return prims
+    return prims, len(g.tex_pos), turned
 
 
 # --------------------------------------------------------------------------- textures
@@ -323,14 +326,6 @@ class TexState:
             if a["looping"] and st.pal_anim_frames is not None and a["start"] < len(st.pal_anim_frames):
                 eff[a["palette"]] = st.pal_anim_frames[a["start"]]
         self.base_idx, self.eff, self.uv_anims, self.pal_anims = base_idx, eff, uv_anims, pal_anims
-
-    def holes(self):
-        """Summed-area tables (16, 1025, 257) of each palette's transparent texels."""
-        out = np.zeros((16, 1025, 257), np.int32)
-        for p in range(16):
-            mask = (np.asarray(self.eff[p]) == 0)[self.base_idx]
-            out[p, 1:, 1:] = mask.cumsum(0).cumsum(1)
-        return out
 
 
 def texture_sets(ts, used_pals, uv_boxes, want_frames):
@@ -387,22 +382,22 @@ def texture_sets(ts, used_pals, uv_boxes, want_frames):
 
 # --------------------------------------------------------------------------- one map state -> model
 
-def build_model(st, name, scale, sides="auto", anim_meshes=True, holes=None):
+def build_model(st, name, scale, double_sided=False, anim_meshes=True):
     parts = []
     if st.primary is not None:
-        parts.append(("map", PolyGroups(st.primary, None)))
+        parts.append(("map", PolyGroups(st.primary, None, double_sided)))
     if anim_meshes:
         for i, polys in sorted(st.anim_meshes.items()):
             if polys.n_polys:
                 parts.append((f"animated_mesh_{i}",
-                              PolyGroups(polys, fftmap.anim_mesh_transform(st.mesh_anim, i))))
+                              PolyGroups(polys, fftmap.anim_mesh_transform(st.mesh_anim, i), double_sided)))
     if not parts:
         return None
-    votes = np.concatenate([g.votes() for _, g in parts])
-    default_sign = -1 if (votes < 0).sum() > (votes > 0).sum() else 1
     objects, used, uv_boxes = [], set(), {}
+    n_tex = n_turned = 0
     for oname, g in parts:
-        prims = build_part(g, default_sign, scale, sides, holes)
+        prims, n, turned = build_part(g, scale)
+        n_tex, n_turned = n_tex + n, n_turned + turned
         objects.append((oname, prims))
         used.update(k[1] for k in prims if k != "black")
         if len(g.tex_uv):
@@ -415,17 +410,15 @@ def build_model(st, name, scale, sides="auto", anim_meshes=True, holes=None):
         for k in prims:
             if k == "black":
                 materials[k] = dict(name="untextured_black", texture=None, file=None,
-                                    colour=(0.0, 0.0, 0.0), double_sided=sides == "double")
+                                    colour=(0.0, 0.0, 0.0), double_sided=double_sided)
             else:
-                materials[k] = dict(name=f"pal{k[1]:02d}" + ("_doublesided" if k[2] and sides == "auto" else ""),
-                                    texture=None, file=f"{name}_tex{k[1]:02d}.png",
-                                    colour=(1.0, 1.0, 1.0), double_sided=k[2])
+                materials[k] = dict(name=f"pal{k[1]:02d}", texture=None, file=f"{name}_tex{k[1]:02d}.png",
+                                    colour=(1.0, 1.0, 1.0), double_sided=double_sided)
     objs = []
     for oname, prims in objects:
         objs.append((oname, [dict(material=k, **prims[k])
                              for k in sorted(prims, key=lambda k: materials[k]["name"])]))
-    agree = (votes > 0).sum() if default_sign > 0 else (votes < 0).sum()
-    stats = dict(winding_agreement=f"{100 * agree / max(1, (votes != 0).sum()):.1f}%")
+    stats = dict(normals_turned=f"{n_turned} of {n_tex} textured triangles")
     return export.Ripped(name, materials, objs), sorted(used), uv_boxes, stats
 
 
@@ -559,9 +552,7 @@ def rip_map(source, gns_name, names, args, manifest):
             continue
         name = folder_name + state_name(state)
         ts = TexState(st)
-        sides = "double" if args.double_sided else "single" if args.single_sided else "auto"
-        built = build_model(st, name, args.scale, sides, not args.no_anim_meshes,
-                            ts.holes() if sides == "auto" else None)
+        built = build_model(st, name, args.scale, args.double_sided, not args.no_anim_meshes)
         if built is None:
             print(f"  {name}: no polygons, skipped")
             continue
@@ -604,7 +595,7 @@ def rip_map(source, gns_name, names, args, manifest):
         if not args.no_obj:
             export.write_obj(folder, model, f"MAP{num:03d} {title} - {state_label(state)}")
         if args.verbose:
-            row["note"] = f"winding agrees with stored normals: {stats['winding_agreement']}"
+            row["note"] = f"stored normals turned around: {stats['normals_turned']}"
         manifest.append(row)
         written += 1
         tris = sum(len(p["tris"]) for _, ps in model.objects for p in ps)
@@ -626,11 +617,9 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0 / UNIT,
                     help=f"metres per game unit (default 1/{UNIT}: one tile = 1 m)")
     ap.add_argument("--embed-textures", action="store_true", help="put the textures inside the .bin")
-    sided = ap.add_mutually_exclusive_group()
-    sided.add_argument("--single-sided", action="store_true",
-                       help="make every polygon single-sided (default: only see-through ones, like "
-                            "fences and gates, are double-sided)")
-    sided.add_argument("--double-sided", action="store_true", help="make every polygon double-sided")
+    ap.add_argument("--double-sided", action="store_true",
+                    help="make every polygon double-sided (and leave out the back-side twins the game "
+                         "uses for that); by default they're single-sided, as in the game")
     ap.add_argument("--no-anim-meshes", action="store_true", help="leave out the animated mesh parts")
     ap.add_argument("--no-tex-anim", action="store_true", help="don't write texture-animation frame PNGs")
     ap.add_argument("--no-gltf", action="store_true")

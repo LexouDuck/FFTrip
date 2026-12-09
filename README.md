@@ -49,8 +49,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--states all\|default` | `all` (default): also write the other states of a map that look different (see below); `default`: only the state a map loads in |
 | `--scale S` | metres per game unit (default 1/28: one tile = 1 m) |
 | `--embed-textures` | also put the textures inside the `.bin` |
-| `--single-sided` | make every polygon single-sided, see-through ones included |
-| `--double-sided` | make every polygon double-sided |
+| `--double-sided` | make every polygon double-sided (leaving out the back-side twins, see below) |
 | `--no-anim-meshes` | leave out the animated mesh parts |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
 | `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
@@ -58,7 +57,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
 | `--blend-pack` | pack the textures into the `.blend` files instead of referencing the PNGs |
 | `--dump DIR` | copy the disc's MAP folder into DIR with an `lba.tsv`, and stop |
-| `-v` | note in the manifest how well the polygon winding matches the stored normals |
+| `-v` | note in the manifest how many stored normals were turned around (see below) |
 
 ### Texture animations and `.blend` files
 
@@ -142,13 +141,15 @@ which polygons the game hides from which camera angle.
   i.e. a 180° turn of the raw data, so nothing is mirrored.
 * Units: 1 m = 28 game units by default, so a tile is 1 m wide and one height step
   (12 units) is 0.43 m.
-* Polygons are single-sided, so that rooms and walls can be seen into from the outside
-  (the game itself hides walls depending on the camera angle). Polygons whose texture has
-  see-through texels (fences, gates, railings, foliage, banners) are double-sided instead,
-  in materials named `palNN_doublesided`. `--single-sided` / `--double-sided` make every
-  polygon one or the other. Each triangle is wound counter-clockwise around the normal the game stores for its polygon
-  (polygons without a stored normal follow the map's majority), and those normals are
-  exported.
+* Polygons are single-sided, as in the game, which only draws their front (given by the
+  order of their corners, which fftrip keeps). Rooms can be seen into from the outside, and
+  a polygon meant to be seen from both sides (tree, fence, gate, banner) comes as a pair of
+  back-to-back twins, like in the game. `--double-sided` makes every polygon double-sided
+  instead, and then leaves out the twins, which would otherwise flicker against each other
+  (z-fighting).
+* Normals are the ones the game stores for lighting. A few of them point behind their
+  polygon, which darkens it in the game (and would make it look black in a lit viewer);
+  those are turned around.
 * UVs are exact: texel coordinates / (256, 1024).
 
 ## How it works
