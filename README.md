@@ -10,6 +10,7 @@ ready-to-upload folders, one per map, each containing
 | `<name>.obj` / `.mtl` | Wavefront OBJ, one object per part |
 | `<name>_texNN.png` | the map's texture coloured with palette NN, one PNG per palette the map uses (shared by all three formats) |
 | `<name>_texNN_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): texture NN as it looks on frame FF of animation AA |
+| `<name>.blend` | with `--blend`: the model in Blender, with its texture animations playing |
 
 and a `manifest.tsv` listing every model (map number and name, state, polygon counts,
 palettes, background gradient colours, which disc files it came from).
@@ -18,7 +19,8 @@ The glTF references its textures as the PNG files beside it rather than containi
 since The Models Resource wants textures as separate files. Keep the PNGs next to the
 `.gltf`/`.bin` when moving them. `--embed-textures` puts them inside the `.bin` as well.
 
-No GUI and no Blender needed: plain Python 3.9+ with `numpy` and `Pillow`.
+No GUI needed: plain Python 3.9+ with `numpy` and `Pillow`. The optional `.blend` output
+also needs Blender 3.4 or newer (tested with 4.5 and 5.0).
 
 ## Install
 
@@ -34,6 +36,7 @@ python fftrip.py "Final Fantasy Tactics.bin" -o fft_maps --only 1,56,85     # so
 python fftrip.py "Final Fantasy Tactics.bin.ecm" -o fft_maps                # ECM images work too
 python fftrip.py path/to/MAP -o fft_maps                                   # an extracted MAP folder
 python fftrip.py "Final Fantasy Tactics.cue" --dump MAP                    # copy the MAP folder out (+ lba.tsv)
+python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps --blend           # also .blend files
 ```
 
 Inputs can be `.cue`, raw `.bin` (2352-byte sectors), `.iso`, `.bin.ecm` (decoded to a
@@ -51,8 +54,30 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--no-anim-meshes` | leave out the animated mesh parts |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
 | `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
+| `--blend` | also write a `.blend` per model, with the looping texture animations set up |
+| `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
+| `--blend-pack` | pack the textures into the `.blend` files instead of referencing the PNGs |
 | `--dump DIR` | copy the disc's MAP folder into DIR with an `lba.tsv`, and stop |
 | `-v` | note in the manifest how well the polygon winding matches the stored normals |
+
+### Texture animations and `.blend` files
+
+glTF, COLLADA and OBJ have no way to describe a texture that changes over time (glTF only
+has extensions for moving UVs around, which is not what the game does), so in those formats
+the textures show the first frame and the frames are given as separate PNGs.
+
+With `--blend`, fftrip also makes a `.blend` of each model, in which the looping animations
+play (press play in the timeline; the viewport opens in Material Preview). The scene runs at
+60 fps, the game's frame rate, so each frame lasts as long as in the game. In each animated
+material, a `fftrip_animAA_frame` Value node, keyframed and looping (Cycles modifier), picks
+which frame PNG is shown; UV animations are limited to their rectangle of the texture by a
+mask, palette animations replace the whole texture. Animations that only play on a scripted
+event aren't set up (their frames are still in the PNGs).
+
+fftrip makes the `.blend` files by running Blender in the background on the `.gltf` (if
+`fftrip.py` itself runs inside Blender's Python, or one where the `bpy` module is installed,
+it does it directly). The `.blend` references the PNGs next to it unless `--blend-pack`.
+With `--no-gltf`, the `.gltf` is only written for Blender to read and deleted afterwards.
 
 ## Output layout
 
@@ -153,6 +178,7 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `fftrip.py` | command line, input handling, model building, textures |
 | `fftmap.py` | GNS / mesh / texture parsing, map states |
 | `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
+| `blend.py` | `.blend` writer: runs inside Blender, imports the `.gltf`, animates the textures |
 | `discimage.py`, `ecm.py` | disc image reading, ECM decoding (from FF9rip) |
 | `map_names.tsv` | map numbers → names |
 | `tools/make_test_disc.py` | builds a small synthetic disc image to test with (needs `pycdlib`) |

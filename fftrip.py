@@ -334,47 +334,55 @@ class TexState:
 
 
 def texture_sets(ts, used_pals, uv_boxes, want_frames):
-    """Base RGBA texture per used palette, and texture-animation frames
-    [(palette, anim index, frame, rgba)]."""
+    """Base RGBA texture per used palette, texture-animation frames
+    [(palette, anim index, frame, rgba)] (a frame identical to an earlier one is left out), and
+    the animations [dict(palette, anim, kind, playback, looping, duration, rect, src)], where
+    rect is the animated texel rectangle (u0, v0, u1, v1) (None: the whole texture) and src
+    gives, for each frame of the animation, the frame whose image it shows."""
     base_idx, eff, uv_anims, pal_anims = ts.base_idx, ts.eff, ts.uv_anims, ts.pal_anims
     pal_frames = ts.st.pal_anim_frames
     base = {p: fftmap.palette_rgba(eff[p])[base_idx] for p in used_pals}
-    frames = []
+    frames, anims = [], []
     if not want_frames:
-        return base, frames
+        return base, frames, anims
+
+    def add(p, i, a, rect, images):
+        seen, src = [], []
+        for k, (key, make) in enumerate(images):
+            j = next((j for s, j in seen if np.array_equal(s, key)), None)
+            if j is None:
+                seen.append((key, k))
+                frames.append((p, i, k, make()))
+                j = k
+            src.append(j)
+        if src:
+            anims.append(dict(palette=p, anim=i, kind="uv" if rect else "palette", playback=a["playback"],
+                              looping=a["looping"], duration=a["duration"], rect=rect, src=src))
+
     for i, a in uv_anims:
         cx, cy = a["canvas"]
         rect = (cx, cy, cx + a["w"], cy + a["h"])
+        idxs = []
+        for k in range(a["frames"]):
+            idx = base_idx.copy()
+            if not _paste_frame(idx, a, k):
+                break
+            idxs.append(idx)
         for p in used_pals:
             boxes = uv_boxes.get(p, np.zeros((0, 4)))
             hit = ((boxes[:, 0] < rect[2]) & (boxes[:, 2] > rect[0]) &
                    (boxes[:, 1] < rect[3]) & (boxes[:, 3] > rect[1]))
-            if not hit.any():
-                continue
-            seen = []
-            for k in range(a["frames"]):
-                idx = base_idx.copy()
-                if not _paste_frame(idx, a, k):
-                    break
-                crop = idx[cy:cy + a["h"], cx:cx + a["w"]]
-                if any(np.array_equal(crop, s) for s in seen):
-                    continue
-                seen.append(crop)
-                frames.append((p, i, k, fftmap.palette_rgba(eff[p])[idx]))
+            if hit.any():
+                add(p, i, a, rect, [(idx[cy:rect[3], cx:rect[2]],
+                                     lambda idx=idx, p=p: fftmap.palette_rgba(eff[p])[idx]) for idx in idxs])
     for i, a in pal_anims:
         p = a["palette"]
         if p not in used_pals or pal_frames is None:
             continue
-        seen = []
-        for k in range(a["frames"]):
-            j = a["start"] + k
-            if j >= len(pal_frames):
-                break
-            if any(np.array_equal(pal_frames[j], s) for s in seen):
-                continue
-            seen.append(pal_frames[j])
-            frames.append((p, i, k, fftmap.palette_rgba(pal_frames[j])[base_idx]))
-    return base, frames
+        js = [a["start"] + k for k in range(a["frames"]) if a["start"] + k < len(pal_frames)]
+        add(p, i, a, None, [(pal_frames[j], lambda j=j: fftmap.palette_rgba(pal_frames[j])[base_idx])
+                            for j in js])
+    return base, frames, anims
 
 
 # --------------------------------------------------------------------------- one map state -> model
@@ -436,6 +444,89 @@ def model_hash(model):
     return h.hexdigest()
 
 
+# --------------------------------------------------------------------------- .blend
+
+def blend_job(folder, name, frames, anims, args):
+    """What blend.py needs to make <name>.blend: the glTF and the looping texture animations."""
+    out = []
+    for a in anims:
+        if not a["looping"] or not a["duration"]:
+            continue
+        n = len(a["src"])
+        steps = list(range(n)) + (list(range(n - 1, -1, -1)) if a["playback"] == "pingpong" else [])
+        files, seq = [], []
+        for k in steps:
+            f = f"{name}_tex{a['palette']:02d}_anim{a['anim']:02d}_frame{a['src'][k]:02d}.png"
+            if f not in files:
+                files.append(f)
+            seq.append(files.index(f))
+        if len(files) < 2:
+            continue
+        rect = None
+        if a["rect"]:
+            u0, v0, u1, v1 = a["rect"]
+            rect = [u0 / 256, v0 / 1024, u1 / 256, v1 / 1024]
+        out.append(dict(texture=f"{name}_tex{a['palette']:02d}.png", anim=a["anim"], kind=a["kind"],
+                        rect=rect, files=files, seq=seq, duration=a["duration"]))
+    gltf = os.path.abspath(os.path.join(folder, f"{name}.gltf"))
+    return dict(gltf=gltf, blend=gltf[:-5] + ".blend", pack=args.blend_pack,
+                temp_gltf=args.no_gltf, anims=out)
+
+
+def find_blender(given=None):
+    """Path of a Blender executable: --blender, $BLENDER, `blender` on the PATH, or the usual
+    install places (newest version first)."""
+    import glob
+    import shutil
+    for c in (given, os.environ.get("BLENDER")):
+        if c:
+            return c
+    c = shutil.which("blender")
+    if c:
+        return c
+    pats = [r"C:\Program Files\Blender Foundation\Blender*\blender.exe",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe",
+            "/Applications/Blender*.app/Contents/MacOS/Blender",
+            os.path.expanduser("~/Applications/Blender*.app/Contents/MacOS/Blender"),
+            "/opt/blender*/blender", "/snap/bin/blender"]
+
+    def version(p):
+        return [int(x) for x in re.findall(r"\d+", p)] or [0]
+    found = [p for pat in pats for p in glob.glob(pat)]
+    return max(found, key=version) if found else None
+
+
+def make_blends(jobs, blender=None):
+    if not jobs:
+        return
+    print(f"writing {len(jobs)} .blend files")
+    try:
+        import bpy  # noqa: F401  (running inside Blender, or with the bpy module installed)
+    except ImportError:
+        bpy = None
+    if bpy is not None:
+        import blend
+        blend.run(jobs)
+        return
+    exe = find_blender(blender)
+    if not exe:
+        raise SystemExit("--blend needs Blender (3.4 or newer): put it on the PATH, set BLENDER, "
+                         "or give its path with --blender")
+    import json
+    import subprocess
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+        json.dump(jobs, f)
+    try:
+        r = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1",
+                            "--python", os.path.join(HERE, "blend.py"), "--", f.name])
+    except OSError as e:
+        raise SystemExit(f"couldn't run Blender ({exe}): {e}")
+    finally:
+        os.remove(f.name)
+    if r.returncode:
+        raise SystemExit(f"Blender failed (exit code {r.returncode})")
+
+
 # --------------------------------------------------------------------------- main
 
 MANIFEST_COLS = ["folder", "file", "map", "name", "state", "textured_tris", "textured_quads",
@@ -475,7 +566,7 @@ def rip_map(source, gns_name, names, args, manifest):
             print(f"  {name}: no polygons, skipped")
             continue
         model, used, uv_boxes, stats = built
-        base, frames = texture_sets(ts, used, uv_boxes, not args.no_tex_anim)
+        base, frames, anims = texture_sets(ts, used, uv_boxes, not args.no_tex_anim or args.blend)
         for k, mat in model.materials.items():
             if k != "black":
                 mat["texture"] = base[k[1]]
@@ -504,8 +595,10 @@ def rip_map(source, gns_name, names, args, manifest):
         for p, a, k, rgba in frames:
             export.save_png(os.path.join(folder, f"{name}_tex{p:02d}_anim{a:02d}_frame{k:02d}.png"), rgba)
         row["texanim_frames"] = len(frames)
-        if not args.no_gltf:
+        if not args.no_gltf or args.blend:
             export.write_gltf(folder, model, args.embed_textures)
+        if args.blend:
+            args.blend_jobs.append(blend_job(folder, name, frames, anims, args))
         if not args.no_dae:
             export.write_dae(folder, model)
         if not args.no_obj:
@@ -543,6 +636,11 @@ def main():
     ap.add_argument("--no-gltf", action="store_true")
     ap.add_argument("--no-dae", action="store_true")
     ap.add_argument("--no-obj", action="store_true")
+    ap.add_argument("--blend", action="store_true",
+                    help="also write a .blend per model, with the looping texture animations "
+                         "set up (needs Blender 3.4+)")
+    ap.add_argument("--blender", metavar="PATH", help="Blender executable to use for --blend")
+    ap.add_argument("--blend-pack", action="store_true", help="pack the textures into the .blend files")
     ap.add_argument("--dump", metavar="DIR", help="copy the disc's MAP folder (+ lba.tsv) to DIR and stop")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
@@ -561,6 +659,7 @@ def main():
             raise SystemExit(f"{args.input}: no MAP*.GNS files found")
         os.makedirs(args.out, exist_ok=True)
         manifest, total = [], 0
+        args.blend_jobs = []
         for g in gns_list:
             num = int(re.sub(r"\D", "", g[:-4]) or 0)
             if only is not None and num not in only:
@@ -570,6 +669,7 @@ def main():
             w = csv.DictWriter(f, MANIFEST_COLS, delimiter="\t", lineterminator="\n")
             w.writeheader()
             w.writerows(manifest)
+        make_blends(args.blend_jobs, args.blender)
         print(f"{total} models written to {args.out}")
 
 
