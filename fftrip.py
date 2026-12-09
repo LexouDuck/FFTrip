@@ -297,8 +297,8 @@ def texture_sets(st, used_pals, uv_boxes, want_frames):
     pal_frames = st.pal_anim_frames
     eff = {p: palettes[p] for p in range(16)}
     for i, a in pal_anims:
-        if pal_frames is not None and a["start"] < 16:
-            eff[a["palette"]] = pal_frames[a["start"]]
+        if a["looping"] and pal_frames is not None and a["start"] < len(pal_frames):
+            eff[a["palette"]] = pal_frames[a["start"]]     # what the game shows from the first frame
     base = {p: fftmap.palette_rgba(eff[p])[base_idx] for p in used_pals}
     frames = []
     if not want_frames:

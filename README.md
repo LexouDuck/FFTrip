@@ -100,8 +100,10 @@ Per map, from the mesh files:
   the 16 palettes the map uses. Colour `0x0000` is transparent (alpha mask);
 * texture animations: UV animations (a rectangle of the texture replaced by frames taken from
   elsewhere in it) and palette animations (a palette replaced by a sequence of palettes).
-  The main PNGs show the first frame, as the game does when the map loads; each frame is
-  also written as `_texNN_animAA_frameFF.png` (repeated frames skipped).
+  Looping animations (water, waterfalls, torches…) play by themselves: the main PNGs show
+  their first frame, as the game does when the map loads. The others only play on a scripted
+  event (a gate opening, a switch…): the main PNGs show the texture as stored. Every frame of
+  both kinds is also written as `_texNN_animAA_frameFF.png` (repeated frames skipped).
 
 Not exported: terrain data (the gameplay tiles: heights, surface types), lighting (three
 directional lights + ambient, which the game applies per vertex; the materials are unlit

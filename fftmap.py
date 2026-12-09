@@ -221,6 +221,13 @@ def palette_rgba(pal):
     return out
 
 
+# Playback modes (byte 14 of a texture-animation row), as GaneshaDx names them. Only the looping
+# ones play by themselves; the others wait for a scripted event (gates opening and so on).
+UV_MODES = {0: "disabled", 1: "loop", 2: "pingpong", 5: "trigger", 6: "trigger", 7: "trigger",
+            8: "trigger", 21: "trigger-reverse", 23: "trigger-reverse", 24: "trigger-reverse"}
+PAL_MODES = {0: "trigger-loop", 3: "loop", 4: "pingpong", 13: "trigger"}
+
+
 def tex_anim_kind(row):
     """'uv', 'palette' or None for one 20-byte texture-animation row (as GaneshaDx tells them apart)."""
     if row[1] == 3 and row[9] == 3:
@@ -249,12 +256,16 @@ def uv_anim(row):
                 r = (k - first_row) // per_row + 1
                 c = (k - first_row) % per_row
                 a["frame_pos"].append((8 + c * w, fy + r * h + fpage * 256))
-    a["looping"] = a["mode"] in (1, 2)
+    a["playback"] = UV_MODES.get(a["mode"], "unknown")
+    a["looping"] = a["playback"] in ("loop", "pingpong")
     return a
 
 
 def pal_anim(row):
-    return dict(palette=row[0] >> 4, start=row[8], mode=row[14], frames=row[15], duration=row[17])
+    a = dict(palette=row[0] >> 4, start=row[8], mode=row[14], frames=row[15], duration=row[17])
+    a["playback"] = PAL_MODES.get(a["mode"], "unknown")
+    a["looping"] = a["playback"] in ("loop", "pingpong")
+    return a
 
 
 # ------------------------------------------------------------------------- animated mesh placement
