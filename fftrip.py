@@ -24,6 +24,7 @@ import numpy as np
 
 import export
 import fftmap
+import textures
 from fftmap import state_label, state_name
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -200,7 +201,7 @@ class PolyGroups:
     With drop_twins, polygons that are the back side of an earlier one are left out."""
 
     def __init__(self, polys, xform, drop_twins=False):
-        tex_pos, tex_nrm, tex_uv, tex_pal = [], [], [], []
+        tex_pos, tex_nrm, tex_uv, tex_pal, tex_key = [], [], [], [], []
         black_pos = []
         tex_sets = [(polys.tt_pos, polys.tt_nrm, polys.tt_uv, polys.tt_pal, polys.tt_page),
                     (polys.tq_pos, polys.tq_nrm, polys.tq_uv, polys.tq_pal, polys.tq_page)]
@@ -214,11 +215,13 @@ class PolyGroups:
                 continue
             atlas = uv.astype(np.float64)
             atlas[:, :, 1] += page[:, None] * 256
+            keys = textures.region_keys(atlas, pal)
             for tri in _triangulate(pos, pos.shape[1] == 4):
                 tex_pos.append(pos[:, tri])
                 tex_nrm.append(nrm[:, tri])
                 tex_uv.append(atlas[:, tri])
                 tex_pal.append(pal)
+                tex_key.append(keys)
         for pos in black_sets:
             if len(pos):
                 for tri in _triangulate(pos, pos.shape[1] == 4):
@@ -232,6 +235,7 @@ class PolyGroups:
         self.tex_nrm = cat(tex_nrm, (0, 3, 3)) * flip
         self.tex_uv = cat(tex_uv, (0, 3, 2))           # texel coordinates in the 256x1024 atlas
         self.tex_pal = cat(tex_pal, (0,)).astype(int)
+        self.tex_key = cat(tex_key, (0, 5)).astype(int)  # region of each triangle's polygon
         self.black_pos = cat(black_pos, (0, 3, 3)) * flip
         self.mirrored = False
         if xform is not None:
@@ -264,7 +268,7 @@ def _front(mirrored):
     return [0, 1, 2] if mirrored else [0, 2, 1]
 
 
-def build_part(g, scale):
+def build_part(g, scale, lay):
     """Primitives {material key: prim} of one mesh part, with the game's winding (the game
     culls back faces). Stored normals that point behind their polygon (the game uses some to
     darken polygons) are turned around, so lit viewers don't show those polygons black.
@@ -279,10 +283,12 @@ def build_part(g, scale):
         back = np.einsum("ij,ikj->ik", fn, nrm) < -1e-6
         nrm[back] *= -1
         turned = int(back.any(1).sum())
-        uvn = uv / np.array([256.0, 1024.0])
-        for p in np.unique(g.tex_pal):
-            sel = g.tex_pal == p
-            prims[("pal", int(p))] = _weld(pos[sel] * scale, nrm[sel], uvn[sel])
+        img, du, dv = lay.lookup(g.tex_key)
+        for j in np.unique(img):
+            sel = img == j
+            moved = uv[sel] + np.stack([du[sel], dv[sel]], 1)[:, None, :]
+            uvn = moved / np.array([256.0, lay.images[j].height])
+            prims[("img", int(j))] = _weld(pos[sel] * scale, nrm[sel], uvn)
     if len(g.black_pos):
         pos = g.black_pos[:, order]
         fn = np.repeat(_face_normals(pos)[:, None, :], 3, 1)
@@ -290,99 +296,10 @@ def build_part(g, scale):
     return prims, len(g.tex_pos), turned
 
 
-# --------------------------------------------------------------------------- textures
-
-def _paste_frame(indices, anim, k):
-    cx, cy = anim["canvas"]
-    fx, fy = anim["frame_pos"][k]
-    w, h = anim["w"], anim["h"]
-    if cx + w > 256 or fx + w > 256 or cy + h > 1024 or fy + h > 1024:
-        return False
-    indices[cy:cy + h, cx:cx + w] = indices[fy:fy + h, fx:fx + w].copy()
-    return True
-
-
-class TexState:
-    """A map state's texture as the game shows it when the map loads (looping animations at
-    their first frame), its effective palettes, and its texture animations."""
-
-    def __init__(self, st):
-        self.st = st
-        base_idx = st.texture.copy()
-        uv_anims, pal_anims = [], []
-        for i, row in enumerate(st.tex_anims or []):
-            kind = fftmap.tex_anim_kind(row)
-            if kind == "uv":
-                a = fftmap.uv_anim(row)
-                if a["frames"] and a["frame_pos"]:
-                    uv_anims.append((i, a))
-                    if a["looping"]:
-                        _paste_frame(base_idx, a, 0)       # what the game shows from the first frame
-            elif kind == "palette":
-                pal_anims.append((i, fftmap.pal_anim(row)))
-        palettes = st.palettes if st.palettes is not None else np.zeros((16, 16), np.uint16)
-        eff = {p: palettes[p] for p in range(16)}
-        for i, a in pal_anims:
-            if a["looping"] and st.pal_anim_frames is not None and a["start"] < len(st.pal_anim_frames):
-                eff[a["palette"]] = st.pal_anim_frames[a["start"]]
-        self.base_idx, self.eff, self.uv_anims, self.pal_anims = base_idx, eff, uv_anims, pal_anims
-
-
-def texture_sets(ts, used_pals, uv_boxes, want_frames):
-    """Base RGBA texture per used palette, texture-animation frames
-    [(palette, anim index, frame, rgba)] (a frame identical to an earlier one is left out), and
-    the animations [dict(palette, anim, kind, playback, looping, duration, rect, src)], where
-    rect is the animated texel rectangle (u0, v0, u1, v1) (None: the whole texture) and src
-    gives, for each frame of the animation, the frame whose image it shows."""
-    base_idx, eff, uv_anims, pal_anims = ts.base_idx, ts.eff, ts.uv_anims, ts.pal_anims
-    pal_frames = ts.st.pal_anim_frames
-    base = {p: fftmap.palette_rgba(eff[p])[base_idx] for p in used_pals}
-    frames, anims = [], []
-    if not want_frames:
-        return base, frames, anims
-
-    def add(p, i, a, rect, images):
-        seen, src = [], []
-        for k, (key, make) in enumerate(images):
-            j = next((j for s, j in seen if np.array_equal(s, key)), None)
-            if j is None:
-                seen.append((key, k))
-                frames.append((p, i, k, make()))
-                j = k
-            src.append(j)
-        if src:
-            anims.append(dict(palette=p, anim=i, kind="uv" if rect else "palette", playback=a["playback"],
-                              looping=a["looping"], duration=a["duration"], rect=rect, src=src))
-
-    for i, a in uv_anims:
-        cx, cy = a["canvas"]
-        rect = (cx, cy, cx + a["w"], cy + a["h"])
-        idxs = []
-        for k in range(a["frames"]):
-            idx = base_idx.copy()
-            if not _paste_frame(idx, a, k):
-                break
-            idxs.append(idx)
-        for p in used_pals:
-            boxes = uv_boxes.get(p, np.zeros((0, 4)))
-            hit = ((boxes[:, 0] < rect[2]) & (boxes[:, 2] > rect[0]) &
-                   (boxes[:, 1] < rect[3]) & (boxes[:, 3] > rect[1]))
-            if hit.any():
-                add(p, i, a, rect, [(idx[cy:rect[3], cx:rect[2]],
-                                     lambda idx=idx, p=p: fftmap.palette_rgba(eff[p])[idx]) for idx in idxs])
-    for i, a in pal_anims:
-        p = a["palette"]
-        if p not in used_pals or pal_frames is None:
-            continue
-        js = [a["start"] + k for k in range(a["frames"]) if a["start"] + k < len(pal_frames)]
-        add(p, i, a, None, [(pal_frames[j], lambda j=j: fftmap.palette_rgba(pal_frames[j])[base_idx])
-                            for j in js])
-    return base, frames, anims
-
-
 # --------------------------------------------------------------------------- one map state -> model
 
-def build_model(st, name, scale, double_sided=False, anim_meshes=True):
+def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=textures.palette_layout):
+    """(model, layout, palettes used, stats); the materials' textures are filled in later."""
     parts = []
     if st.primary is not None:
         parts.append(("map", PolyGroups(st.primary, None, double_sided)))
@@ -393,18 +310,14 @@ def build_model(st, name, scale, double_sided=False, anim_meshes=True):
                               PolyGroups(polys, fftmap.anim_mesh_transform(st.mesh_anim, i), double_sided)))
     if not parts:
         return None
-    objects, used, uv_boxes = [], set(), {}
+    keys = np.concatenate([g.tex_key for _, g in parts])
+    lay = layout(keys)
+    objects = []
     n_tex = n_turned = 0
     for oname, g in parts:
-        prims, n, turned = build_part(g, scale)
+        prims, n, turned = build_part(g, scale, lay)
         n_tex, n_turned = n_tex + n, n_turned + turned
         objects.append((oname, prims))
-        used.update(k[1] for k in prims if k != "black")
-        if len(g.tex_uv):
-            boxes = np.concatenate([g.tex_uv.min(1), g.tex_uv.max(1)], 1)
-            for p in np.unique(g.tex_pal):
-                uv_boxes.setdefault(int(p), []).append(boxes[g.tex_pal == p])
-    uv_boxes = {p: np.concatenate(b) for p, b in uv_boxes.items()}
     materials = {}
     for _, prims in objects:
         for k in prims:
@@ -412,14 +325,16 @@ def build_model(st, name, scale, double_sided=False, anim_meshes=True):
                 materials[k] = dict(name="untextured_black", texture=None, file=None,
                                     colour=(0.0, 0.0, 0.0), double_sided=double_sided)
             else:
-                materials[k] = dict(name=f"pal{k[1]:02d}", texture=None, file=f"{name}_tex{k[1]:02d}.png",
+                img = lay.images[k[1]]
+                materials[k] = dict(name=img.material, texture=None, file=f"{name}{img.suffix}.png",
                                     colour=(1.0, 1.0, 1.0), double_sided=double_sided)
     objs = []
     for oname, prims in objects:
         objs.append((oname, [dict(material=k, **prims[k])
                              for k in sorted(prims, key=lambda k: materials[k]["name"])]))
     stats = dict(normals_turned=f"{n_turned} of {n_tex} textured triangles")
-    return export.Ripped(name, materials, objs), sorted(used), uv_boxes, stats
+    used = sorted({int(p) for p in keys[:, 0]})
+    return export.Ripped(name, materials, objs), lay, used, stats
 
 
 def model_hash(model):
@@ -439,28 +354,40 @@ def model_hash(model):
 
 # --------------------------------------------------------------------------- .blend
 
-def blend_job(folder, name, frames, anims, args):
+def _steps(a):
+    """Distinct frame shown at each step of one loop of an animation."""
+    n = len(a["src"])
+    order = list(range(n)) + (list(range(n - 1, -1, -1)) if a["playback"] == "pingpong" else [])
+    return [a["src"][k] for k in order]
+
+
+def anim_extras(name, lay, anims):
+    """Texture animations as listed in the glTF's asset.extras: where each frame image goes in
+    which texture, and in what order and for how long the frames are shown."""
+    out = []
+    for a in anims:
+        files = textures.frame_files(name, lay, a)
+        img = lay.images[a["image"]]
+        out.append(dict(texture=f"{name}{img.suffix}.png", animation=a["anim"], kind=a["kind"],
+                        playback=a["playback"], frame_duration_60ths=a["duration"],
+                        targets=[dict(texel_rect=dict(x=u0, y=v0, w=u1 - u0, h=v1 - v0),
+                                      frames=[f[t] for f in files]) for t, (v0, v1, u0, u1) in enumerate(a["targets"])],
+                        sequence=list(a["src"])))
+    return out
+
+
+def blend_job(folder, name, lay, anims, args):
     """What blend.py needs to make <name>.blend: the glTF and the looping texture animations."""
     out = []
     for a in anims:
-        if not a["looping"] or not a["duration"]:
+        if not a["looping"] or not a["duration"] or len(a["frames"]) < 2:
             continue
-        n = len(a["src"])
-        steps = list(range(n)) + (list(range(n - 1, -1, -1)) if a["playback"] == "pingpong" else [])
-        files, seq = [], []
-        for k in steps:
-            f = f"{name}_tex{a['palette']:02d}_anim{a['anim']:02d}_frame{a['src'][k]:02d}.png"
-            if f not in files:
-                files.append(f)
-            seq.append(files.index(f))
-        if len(files) < 2:
-            continue
-        rect = None
-        if a["rect"]:
-            u0, v0, u1, v1 = a["rect"]
-            rect = [u0 / 256, v0 / 1024, u1 / 256, v1 / 1024]
-        out.append(dict(texture=f"{name}_tex{a['palette']:02d}.png", anim=a["anim"], kind=a["kind"],
-                        rect=rect, files=files, seq=seq, duration=a["duration"]))
+        img = lay.images[a["image"]]
+        files = textures.frame_files(name, lay, a)
+        targets = [dict(rect=[u0 / 256, v0 / img.height, u1 / 256, v1 / img.height],
+                        files=[f[t] for f in files]) for t, (v0, v1, u0, u1) in enumerate(a["targets"])]
+        out.append(dict(texture=f"{name}{img.suffix}.png", anim=a["anim"], kind=a["kind"],
+                        targets=targets, seq=_steps(a), duration=a["duration"]))
     gltf = os.path.abspath(os.path.join(folder, f"{name}.gltf"))
     return dict(gltf=gltf, blend=gltf[:-5] + ".blend", pack=args.blend_pack,
                 temp_gltf=args.no_gltf, anims=out)
@@ -551,16 +478,18 @@ def rip_map(source, gns_name, names, args, manifest):
         if st is None:
             continue
         name = folder_name + state_name(state)
-        ts = TexState(st)
+        ts = textures.TexState(st)
         built = build_model(st, name, args.scale, args.double_sided, not args.no_anim_meshes)
         if built is None:
             print(f"  {name}: no polygons, skipped")
             continue
-        model, used, uv_boxes, stats = built
-        base, frames, anims = texture_sets(ts, used, uv_boxes, not args.no_tex_anim or args.blend)
+        model, lay, used, stats = built
+        base, anims = textures.render(ts, lay, not args.no_tex_anim or args.blend)
         for k, mat in model.materials.items():
             if k != "black":
                 mat["texture"] = base[k[1]]
+        frames = [(f, crop) for a in anims for files, crops in zip(textures.frame_files(name, lay, a), a["frames"])
+                  for f, crop in zip(files, crops)]
         hsh = model_hash(model)
         counts = st.primary.counts if st.primary is not None else (0, 0, 0, 0)
         files = sorted({r.filename for r in m.resources
@@ -581,15 +510,16 @@ def rip_map(source, gns_name, names, args, manifest):
         os.makedirs(folder, exist_ok=True)
         model.extras = dict(game="Final Fantasy Tactics (PS1)", map=f"MAP{num:03d}", name=title,
                             state=state_label(state), units=f"1 m = {1 / args.scale:g} game units "
-                            f"({UNIT} units = 1 tile)", source_files=files)
+                            f"({UNIT} units = 1 tile)", source_files=files,
+                            texture_animations=anim_extras(name, lay, anims))
         export.write_textures(folder, model)
-        for p, a, k, rgba in frames:
-            export.save_png(os.path.join(folder, f"{name}_tex{p:02d}_anim{a:02d}_frame{k:02d}.png"), rgba)
+        for f, crop in frames:
+            export.save_png(os.path.join(folder, f), crop)
         row["texanim_frames"] = len(frames)
         if not args.no_gltf or args.blend:
             export.write_gltf(folder, model, args.embed_textures)
         if args.blend:
-            args.blend_jobs.append(blend_job(folder, name, frames, anims, args))
+            args.blend_jobs.append(blend_job(folder, name, lay, anims, args))
         if not args.no_dae:
             export.write_dae(folder, model)
         if not args.no_obj:

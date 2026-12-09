@@ -9,7 +9,7 @@ ready-to-upload folders, one per map, each containing
 | `<name>.dae` | COLLADA 1.4.1, same content |
 | `<name>.obj` / `.mtl` | Wavefront OBJ, one object per part |
 | `<name>_texNN.png` | the map's texture coloured with palette NN, one PNG per palette the map uses (shared by all three formats) |
-| `<name>_texNN_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): texture NN as it looks on frame FF of animation AA |
+| `<name>_texNN_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): the rectangle of texture NN that animation AA changes, as it looks on the animation's FFth distinct frame |
 | `<name>.blend` | with `--blend`: the model in Blender, with its texture animations playing |
 
 and a `manifest.tsv` listing every model (map number and name, state, polygon counts,
@@ -63,15 +63,20 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 
 glTF, COLLADA and OBJ have no way to describe a texture that changes over time (glTF only
 has extensions for moving UVs around, which is not what the game does), so in those formats
-the textures show the first frame and the frames are given as separate PNGs.
+the textures show the first frame and the frames are given as separate PNGs. Each frame PNG
+only holds the rectangle of the texture that the animation changes (a few dozen pixels
+across, typically), and only distinct frames are written. The `.gltf` lists, in
+`asset.extras.texture_animations`, where each frame goes (`texel_rect`, in pixels of the
+texture), in which order the game shows them (`sequence`: which distinct frame each step
+of the animation shows, with `playback` saying whether it loops, ping-pongs or waits for an
+event) and for how long (`frame_duration_60ths`, per step).
 
 With `--blend`, fftrip also makes a `.blend` of each model, in which the looping animations
 play (press play in the timeline; the viewport opens in Material Preview). The scene runs at
 60 fps, the game's frame rate, so each frame lasts as long as in the game. In each animated
 material, a `fftrip_animAA_frame` Value node, keyframed and looping (Cycles modifier), picks
-which frame PNG is shown; UV animations are limited to their rectangle of the texture by a
-mask, palette animations replace the whole texture. Animations that only play on a scripted
-event aren't set up (their frames are still in the PNGs).
+which frame PNG is shown in the animation's rectangle of the texture. Animations that only
+play on a scripted event aren't set up (their frames are still in the PNGs).
 
 fftrip makes the `.blend` files by running Blender in the background on the `.gltf` (if
 `fftrip.py` itself runs inside Blender's Python, or one where the `bpy` module is installed,
@@ -127,8 +132,9 @@ Per map, from the mesh files:
   elsewhere in it) and palette animations (a palette replaced by a sequence of palettes).
   Looping animations (water, waterfalls, torches…) play by themselves: the main PNGs show
   their first frame, as the game does when the map loads. The others only play on a scripted
-  event (a gate opening, a switch…): the main PNGs show the texture as stored. Every frame of
-  both kinds is also written as `_texNN_animAA_frameFF.png` (repeated frames skipped).
+  event (a gate opening, a switch…): the main PNGs show the texture as stored. The frames of
+  both kinds are also written as `_texNN_animAA_frameFF.png`, cropped to what they change
+  (see above).
 
 Not exported: terrain data (the gameplay tiles: heights, surface types), lighting (three
 directional lights + ambient, which the game applies per vertex; the materials are unlit
@@ -179,6 +185,7 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `fftrip.py` | command line, input handling, model building, textures |
 | `fftmap.py` | GNS / mesh / texture parsing, map states |
 | `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
+| `textures.py` | texture layout, colouring and texture animations (cropped frames) |
 | `blend.py` | `.blend` writer: runs inside Blender, imports the `.gltf`, animates the textures |
 | `discimage.py`, `ecm.py` | disc image reading, ECM decoding (from FF9rip) |
 | `map_names.tsv` | map numbers → names |

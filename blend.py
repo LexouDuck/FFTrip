@@ -6,11 +6,12 @@ saves a .blend next to it. Runs inside Blender (3.4 or newer), either as the bpy
     blender -b --factory-startup --python blend.py -- jobs.json
 
 which fftrip.py does by itself with --blend. jobs.json is a list of
-    {gltf, blend, pack, temp_gltf, anims: [{texture, kind, rect, files, seq, duration}]}
-where `texture` is the base PNG of the material(s) to animate, `rect` the animated area
-(u0, v0, u1, v1) in glTF UV space (None: the whole texture), `files` the frame PNGs,
-`seq` which file each step of the loop shows and `duration` how long a step lasts, in
-1/60 s (the scene runs at 60 fps, so one step = `duration` frames).
+    {gltf, blend, pack, temp_gltf, anims: [{texture, anim, kind, targets: [{rect, files}],
+                                            seq, duration}]}
+where `texture` is the base PNG of the material(s) to animate, each target a rectangle
+(u0, v0, u1, v1) of it in glTF UV space with `files` the frame images to show there (crops
+of the texture), `seq` which frame each step of the loop shows and `duration` how long a
+step lasts, in 1/60 s (the scene runs at 60 fps, so one step = `duration` frames).
 """
 import json
 import math
@@ -79,49 +80,52 @@ class _Graph:
 
 def _animate_material(mat, base, anims, load_image):
     """Insert the animations between `base` (the material's texture node) and whatever its
-    colour and alpha fed."""
+    colour and alpha fed: in each animated rectangle, the frame image the animation's frame
+    counter picks replaces the texture."""
     g = _Graph(mat)
     color_to = [l.to_socket for l in base.outputs["Color"].links]
     alpha_to = [l.to_socket for l in base.outputs["Alpha"].links]
     vec = base.inputs["Vector"]
     uv = vec.links[0].from_socket if vec.is_linked else \
         g.node("ShaderNodeTexCoord", base.location.x - 400, base.location.y - 300).outputs["UV"]
+    sep = g.node("ShaderNodeSeparateXYZ", base.location.x - 200, base.location.y - 300)
+    g.link(uv, sep.inputs[0])
     color, alpha = base.outputs["Color"], base.outputs["Alpha"]
-    x0, y = base.location.x, base.location.y - 350
-    # whole-texture (palette) animations first, then the rectangles on top
-    for n, a in enumerate(sorted(anims, key=lambda a: a["rect"] is not None)):
-        x = x0
+    x, y = base.location.x, base.location.y - 350
+    # palette animations first: their rectangles can include UV animations' first frame
+    for a in sorted(anims, key=lambda a: a["kind"] != "palette"):
         step = g.node("ShaderNodeValue", x, y, label=f"anim{a['anim']:02d} frame")
         step.name = f"fftrip_anim{a['anim']:02d}_frame"
-        texs = []
-        for j, f in enumerate(a["files"]):
-            t = g.node("ShaderNodeTexImage", x + 200, y - 260 * j, image=load_image(f),
-                       interpolation=base.interpolation, extension=base.extension,
-                       label=os.path.basename(f))
-            g.link(uv, t.inputs["Vector"])
-            texs.append(t)
-        c, al = texs[0].outputs["Color"], texs[0].outputs["Alpha"]
-        for j, t in enumerate(texs[1:], 1):
-            eq = g.node("ShaderNodeMath", x + 500, y - 260 * j, operation="COMPARE")
-            g.link(step.outputs[0], eq.inputs[0])
-            eq.inputs[1].default_value = j
-            eq.inputs[2].default_value = 0.5
-            c = g.mix("RGBA", eq.outputs[0], c, t.outputs["Color"], x + 700, y - 260 * j)
-            al = g.mix("FLOAT", eq.outputs[0], al, t.outputs["Alpha"], x + 900, y - 260 * j)
-        if a["rect"] is not None:
-            u0, v0, u1, v1 = a["rect"]
-            sep = g.node("ShaderNodeSeparateXYZ", x + 1100, y)
-            g.link(uv, sep.inputs[0])
-            # glTF v runs down, Blender's up
+        for t in a["targets"]:
+            u0, v0, u1, v1 = t["rect"]
+            bv0, bv1 = 1.0 - v1, 1.0 - v0             # glTF v runs down, Blender's up
+            # UVs inside the rectangle -> 0..1 across the frame image
+            mp = g.node("ShaderNodeMapping", x + 200, y, vector_type="POINT")
+            g.link(uv, mp.inputs["Vector"])
+            mp.inputs["Scale"].default_value = (1.0 / (u1 - u0), 1.0 / (bv1 - bv0), 1.0)
+            mp.inputs["Location"].default_value = (-u0 / (u1 - u0), -bv0 / (bv1 - bv0), 0.0)
+            texs = []
+            for j, f in enumerate(t["files"]):
+                n = g.node("ShaderNodeTexImage", x + 400, y - 260 * j, image=load_image(f),
+                           interpolation=base.interpolation, extension="EXTEND", label=f)
+                g.link(mp.outputs[0], n.inputs["Vector"])
+                texs.append(n)
+            c, al = texs[0].outputs["Color"], texs[0].outputs["Alpha"]
+            for j, n in enumerate(texs[1:], 1):
+                eq = g.node("ShaderNodeMath", x + 700, y - 260 * j, operation="COMPARE")
+                g.link(step.outputs[0], eq.inputs[0])
+                eq.inputs[1].default_value = j
+                eq.inputs[2].default_value = 0.5
+                c = g.mix("RGBA", eq.outputs[0], c, n.outputs["Color"], x + 900, y - 260 * j)
+                al = g.mix("FLOAT", eq.outputs[0], al, n.outputs["Alpha"], x + 1100, y - 260 * j)
             m = g.math("GREATER_THAN", sep.outputs[0], u0, x + 1300, y)
             m = g.math("MULTIPLY", m, g.math("LESS_THAN", sep.outputs[0], u1, x + 1300, y - 150), x + 1500, y)
-            m = g.math("MULTIPLY", m, g.math("GREATER_THAN", sep.outputs[1], 1.0 - v1, x + 1300, y - 300), x + 1500, y - 150)
-            m = g.math("MULTIPLY", m, g.math("LESS_THAN", sep.outputs[1], 1.0 - v0, x + 1300, y - 450), x + 1500, y - 300)
-            c = g.mix("RGBA", m, color, c, x + 1700, y)
-            al = g.mix("FLOAT", m, alpha, al, x + 1900, y)
-        color, alpha = c, al
+            m = g.math("MULTIPLY", m, g.math("GREATER_THAN", sep.outputs[1], bv0, x + 1300, y - 300), x + 1500, y - 150)
+            m = g.math("MULTIPLY", m, g.math("LESS_THAN", sep.outputs[1], bv1, x + 1300, y - 450), x + 1500, y - 300)
+            color = g.mix("RGBA", m, color, c, x + 1700, y)
+            alpha = g.mix("FLOAT", m, alpha, al, x + 1900, y)
+            y -= 260 * max(len(texs), 2) + 200
         _keyframe(g.nt, step, a["seq"], a["duration"])
-        y -= 260 * max(len(texs), 2) + 200
     for s in color_to:
         g.link(color, s)
     for s in alpha_to:
