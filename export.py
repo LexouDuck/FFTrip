@@ -56,8 +56,20 @@ class _Buf:
 
 
 def png_bytes(rgba):
+    """PNG of an (H,W,4) uint8 image: indexed colour with per-entry transparency when it has
+    256 colours or fewer (every FFT texture does: 16), which is several times smaller and
+    faster to write than RGBA; RGBA otherwise."""
     b = io.BytesIO()
-    Image.fromarray(rgba, "RGBA").save(b, "PNG", optimize=True)
+    flat = np.ascontiguousarray(rgba).view(np.uint32).reshape(rgba.shape[:2])
+    cols, idx = np.unique(flat, return_inverse=True)
+    if len(cols) <= 256:
+        pal = cols.view(np.uint8).reshape(-1, 4)
+        im = Image.fromarray(idx.reshape(flat.shape).astype(np.uint8), "P")
+        im.putpalette(pal[:, :3].tobytes())
+        extra = {"transparency": pal[:, 3].tobytes()} if (pal[:, 3] < 255).any() else {}
+        im.save(b, "PNG", **extra)
+    else:
+        Image.fromarray(rgba, "RGBA").save(b, "PNG")
     return b.getvalue()
 
 
