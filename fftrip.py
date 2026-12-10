@@ -390,8 +390,36 @@ def anim_extras(name, lay, anims):
     return out
 
 
+def trigger_groups(anims):
+    """Event-triggered animations that likely play together (a gate opening is one animation
+    per side of the gate and per shadow): same playback, number of frames and timing, but
+    each changing a different part of the texture (a part changed by several such
+    animations, like a door's open and closed states, goes in different groups).
+    Returns lists of animation indices, for groups of two or more."""
+    by = {}
+    seen = set()
+    for a in sorted(anims, key=lambda a: a["anim"]):
+        if a["looping"] or a["anim"] in seen:
+            continue
+        seen.add(a["anim"])
+        by.setdefault((a["playback"], len(a["src"]), a["duration"]), []).append(a)
+    groups = []
+    for _, members in sorted(by.items(), key=lambda kv: kv[1][0]["anim"]):
+        subs = []
+        for a in members:
+            for places, ids in subs:
+                if a["where"] not in places:
+                    places.add(a["where"])
+                    ids.append(a["anim"])
+                    break
+            else:
+                subs.append(({a["where"]}, [a["anim"]]))
+        groups += [ids for _, ids in subs if len(ids) > 1]
+    return groups
+
+
 def blend_job(folder, name, lay, anims, args):
-    """What blend.py needs to make <name>.blend: the glTF and the looping texture animations."""
+    """What blend.py needs to make <name>.blend: the glTF and the texture animations."""
     out = []
     for a in anims:
         if not a["duration"] or (a["looping"] and len(a["frames"]) < 2) or a["playback"] == "disabled":
@@ -404,8 +432,10 @@ def blend_job(folder, name, lay, anims, args):
                         prop=f"fftrip{img.suffix}_anim{a['anim']:02d}", playback=a["playback"],
                         looping=a["looping"], targets=targets, seq=_steps(a), duration=a["duration"]))
     gltf = os.path.abspath(os.path.join(folder, f"{name}.gltf"))
+    included = {a["anim"] for a in out}
+    groups = [g for g in trigger_groups(anims) if set(g) <= included]
     return dict(gltf=gltf, blend=gltf[:-5] + ".blend", pack=args.blend_pack,
-                temp_gltf=args.no_gltf, anims=out)
+                temp_gltf=args.no_gltf, anims=out, groups=groups)
 
 
 def find_blender(given=None):

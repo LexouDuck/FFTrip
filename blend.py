@@ -139,11 +139,12 @@ def _animate_material(mat, base, anims, load_sheet):
         g.link(alpha, s)
 
 
-def _actions(bpy, objects, anims):
+def _actions(bpy, objects, anims, groups=()):
     """The animations' frame counters are custom properties of the mesh objects, keyframed in
     actions: one with the looping animations, assigned to every mesh object, and one per
-    animation that plays on a scripted event (with the looping ones too), kept with a fake
-    user for the Action Editor. Returns the length of the looping action's loop."""
+    animation that plays on a scripted event (with the looping ones too), plus one per group
+    of event animations that likely play together, kept with a fake user for the Action
+    Editor. Returns the length of the looping action's loop."""
     looping = [a for a in anims if a["looping"]]
     events = {}
     for a in anims:
@@ -184,6 +185,11 @@ def _actions(bpy, objects, anims):
     acts = []
     if looping:
         acts.append(make("texture animations (looping)", [(a, True) for a in looping]))
+    for ids in groups:                     # event animations that play together
+        evs = [a for i in ids for a in events.get(i, [])]
+        if evs:
+            acts.append(make(f"texture animations {', '.join(f'{i:02d}' for i in ids)} ({evs[0]['playback']})",
+                             [(a, True) for a in looping] + [(a, a["playback"] == "trigger-loop") for a in evs]))
     for i, evs in sorted(events.items()):
         kind = evs[0]["playback"]
         acts.append(make(f"texture animation {i:02d} ({kind})",
@@ -261,7 +267,7 @@ def make_blend(job):
                 if anims:
                     _animate_material(mat, node, anims, load_sheet)
                     periods += [len(a["seq"]) * a["duration"] for a in anims if a["looping"]]
-    _actions(bpy, [o for o in bpy.data.objects if o.type == "MESH"], job["anims"])
+    _actions(bpy, [o for o in bpy.data.objects if o.type == "MESH"], job["anims"], job.get("groups", ()))
     scene = bpy.context.scene
     scene.render.fps = FPS
     scene.frame_start = 1

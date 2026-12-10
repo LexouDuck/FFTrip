@@ -288,8 +288,10 @@ def render(ts, lay, want_anims=True):
                 else:
                     src.append(len(frames))
                     frames.append(crops)
+            where = (a["canvas"], a["w"], a["h"]) if kind == "uv" else ("palette", a["palette"])
             anims.append(dict(anim=i, kind=kind, playback=a["playback"], looping=a["looping"],
-                              duration=a["duration"], image=j, targets=targets, frames=frames, src=src))
+                              duration=a["duration"], image=j, targets=targets, frames=frames, src=src,
+                              where=where))
     return base, anims
 
 

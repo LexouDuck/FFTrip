@@ -85,7 +85,14 @@ too, as actions of their own. To watch one: select the `map` object, open the Do
 **Action Editor**, and pick `texture animation AA (trigger)` in its action menu (the
 default action is `texture animations (looping)`); then play from frame 0. Each event's
 action also keeps the looping animations going. `trigger-reverse` animations play their
-frames backwards (a gate closing). Do the same on `animated_mesh_N` objects if the
+frames backwards (a gate closing).
+
+The game often changes several parts of the texture for one event: MAP001's gate opening
+is four animations (both sides of the gate, its shadow on the floor and on the wall).
+Event animations that look like they belong together (same playback, number of frames and
+timing, each changing a different part of the texture) also get a shared action, like
+`texture animations 01, 02, 03, 04 (trigger)`, which plays them all at once. That's a
+guess from the data: the game's event scripts say which ones it actually plays together. Do the same on `animated_mesh_N` objects if the
 animation is on one of them; the scene's end frame may need raising for long ones.
 
 How it works: each animation's current frame is a custom property of the mesh objects
