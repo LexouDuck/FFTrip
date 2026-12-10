@@ -201,7 +201,7 @@ class PolyGroups:
     With drop_twins, polygons that are the back side of an earlier one are left out."""
 
     def __init__(self, polys, xform, drop_twins=False):
-        tex_pos, tex_nrm, tex_uv, tex_pal, tex_key = [], [], [], [], []
+        tex_pos, tex_nrm, tex_uv, tex_pal, tex_key, tex_flat = [], [], [], [], [], []
         black_pos = []
         tex_sets = [(polys.tt_pos, polys.tt_nrm, polys.tt_uv, polys.tt_pal, polys.tt_page),
                     (polys.tq_pos, polys.tq_nrm, polys.tq_uv, polys.tq_pal, polys.tq_page)]
@@ -216,12 +216,14 @@ class PolyGroups:
             atlas = uv.astype(np.float64)
             atlas[:, :, 1] += page[:, None] * 256
             keys = textures.region_keys(atlas, pal)
+            flat = np.ptp(atlas, axis=1) == 0      # all corners on the same texel column / row
             for tri in _triangulate(pos, pos.shape[1] == 4):
                 tex_pos.append(pos[:, tri])
                 tex_nrm.append(nrm[:, tri])
                 tex_uv.append(atlas[:, tri])
                 tex_pal.append(pal)
                 tex_key.append(keys)
+                tex_flat.append(flat)
         for pos in black_sets:
             if len(pos):
                 for tri in _triangulate(pos, pos.shape[1] == 4):
@@ -236,6 +238,7 @@ class PolyGroups:
         self.tex_uv = cat(tex_uv, (0, 3, 2))           # texel coordinates in the 256x1024 atlas
         self.tex_pal = cat(tex_pal, (0,)).astype(int)
         self.tex_key = cat(tex_key, (0, 5)).astype(int)  # region of each triangle's polygon
+        self.tex_flat = cat(tex_flat, (0, 2)).astype(bool)
         self.black_pos = cat(black_pos, (0, 3, 3)) * flip
         self.mirrored = False
         if xform is not None:
@@ -286,7 +289,9 @@ def build_part(g, scale, lay):
         img, du, dv = lay.lookup(g.tex_key)
         for j in np.unique(img):
             sel = img == j
-            moved = uv[sel] + np.stack([du[sel], dv[sel]], 1)[:, None, :]
+            # a polygon whose UVs don't change along an axis is coloured by one texel column/row:
+            # point at its middle, not at its edge where a viewer might sample the neighbour
+            moved = uv[sel] + (np.stack([du[sel], dv[sel]], 1) + 0.5 * g.tex_flat[sel])[:, None, :]
             uvn = moved / np.array([256.0, lay.images[j].height])
             prims[("img", int(j))] = _weld(pos[sel] * scale, nrm[sel], uvn)
     if len(g.black_pos):
