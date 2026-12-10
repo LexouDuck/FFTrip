@@ -11,13 +11,16 @@ ready-to-upload folders, one per map, each containing
 | `<name>_tex.png` | the map's texture, each tile in its own palette (shared by all three formats; see below) |
 | `<name>_tex_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): the rectangle of the texture that animation AA changes, as it looks on the animation's FFth distinct frame (`_partN_` when it changes several rectangles) |
 | `<name>.blend` | with `--blend`: the model in Blender, with its texture animations playing |
+| `preview.glb` | with `--preview`: the default state, textures included, for online previews |
 
 and a `manifest.tsv` listing every model (map number and name, state, polygon counts,
 palettes, background gradient colours, which disc files it came from).
 
-The glTF references its textures as the PNG files beside it rather than containing them,
+None of these formats contain their textures: they reference the PNG files beside them,
 since The Models Resource wants textures as separate files. Keep the PNGs next to the
-`.gltf`/`.bin` when moving them. `--embed-textures` puts them inside the `.bin` as well.
+models when moving them. The one exception is `preview.glb` (with `--preview`): the map
+as it loads (default state), in a single binary glTF file with its texture inside, to use
+as the model's online preview on The Models Resource.
 
 No GUI needed: plain Python 3.9+ with `numpy` and `Pillow`. The optional `.blend` output
 also needs Blender 3.4 or newer (tested with 4.5 and 5.0).
@@ -48,7 +51,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--only N,N,...` | only these map numbers (see `map_names.tsv`) |
 | `--states all\|default` | `all` (default): also write the other states of a map that look different (see below); `default`: only the state a map loads in |
 | `--scale S` | metres per game unit (default 1/28: one tile = 1 m) |
-| `--embed-textures` | also put the textures inside the `.bin` |
+| `--preview` | also write `preview.glb` in each map folder (see above) |
 | `--palette-textures` | one texture per palette used (`_texNN.png`: the whole tileset in palette NN) instead of one per map |
 | `--double-sided` | make every polygon double-sided (leaving out the back-side twins, see below) |
 | `--no-anim-meshes` | leave out the animated mesh parts |

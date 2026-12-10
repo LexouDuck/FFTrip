@@ -523,7 +523,9 @@ def rip_map(source, gns_name, names, args, manifest):
             export.save_png(os.path.join(folder, f), crop)
         row["texanim_frames"] = len(frames)
         if not args.no_gltf or args.blend:
-            export.write_gltf(folder, model, args.embed_textures)
+            export.write_gltf(folder, model)
+        if args.preview and written == 0:
+            export.write_glb(os.path.join(folder, "preview.glb"), model)
         if args.blend:
             args.blend_jobs.append(blend_job(folder, name, lay, anims, args))
         if not args.no_dae:
@@ -552,7 +554,9 @@ def main():
                          "arrangements, weather); 'default': only the initial state")
     ap.add_argument("--scale", type=float, default=1.0 / UNIT,
                     help=f"metres per game unit (default 1/{UNIT}: one tile = 1 m)")
-    ap.add_argument("--embed-textures", action="store_true", help="put the textures inside the .bin")
+    ap.add_argument("--preview", action="store_true",
+                    help="also write preview.glb in each map folder: the map as it loads, in one file "
+                         "with its texture (for The Models Resource's online preview)")
     ap.add_argument("--palette-textures", action="store_true",
                     help="one texture per palette (the whole tileset in that palette) instead of one "
                          "texture per map")

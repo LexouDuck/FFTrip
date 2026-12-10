@@ -12,6 +12,7 @@ dict(material=key, pos (V,3), nrm (V,3), uv (V,2) (glTF convention, v down), tri
 import io
 import json
 import os
+import struct
 from xml.sax.saxutils import escape
 
 import numpy as np
@@ -90,9 +91,9 @@ def write_textures(folder, model):
             save_png(os.path.join(folder, mat["file"]), mat["texture"])
 
 
-def write_gltf(folder, model, embed_textures=False):
-    """<name>.gltf + <name>.bin. Textures are referenced as the PNGs next to them (The Models
-    Resource wants them as separate files), unless embed_textures."""
+def _gltf(model, embed_textures):
+    """(glTF document, binary buffer); the buffer's uri is left for the caller to set.
+    Textures are inside the buffer if embed_textures, else referenced as the PNGs."""
     buf = _Buf()
     mat_index, materials, images, textures, img_of_file = {}, [], [], [], {}
     for k in _sorted_keys(model):
@@ -136,20 +137,39 @@ def write_gltf(folder, model, embed_textures=False):
         nodes[0]["children"].append(len(nodes) - 1)
     while len(buf.data) % 4:
         buf.data.append(0)
-    bin_name = f"{model.name}.bin"
     gltf = dict(asset=dict(version="2.0", generator=GENERATOR), scene=0,
                 scenes=[dict(name=model.name, nodes=[0])], nodes=nodes, meshes=meshes,
                 materials=materials, bufferViews=buf.views, accessors=buf.accessors,
-                buffers=[dict(byteLength=len(buf.data), uri=bin_name)], extensionsUsed=[UNLIT])
+                buffers=[dict(byteLength=len(buf.data))], extensionsUsed=[UNLIT])
     if images:
         gltf.update(images=images, textures=textures,
                     samplers=[dict(magFilter=9728, minFilter=9728, wrapS=33071, wrapT=33071)])
     if model.extras:
         gltf["asset"]["extras"] = model.extras
+    return gltf, bytes(buf.data)
+
+
+def write_gltf(folder, model):
+    """<name>.gltf + <name>.bin, referencing the textures as the PNGs next to them (The Models
+    Resource wants them as separate files)."""
+    gltf, data = _gltf(model, False)
+    gltf["buffers"][0]["uri"] = f"{model.name}.bin"
     with open(os.path.join(folder, f"{model.name}.gltf"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(gltf, f, indent=1)
-    with open(os.path.join(folder, bin_name), "wb") as f:
-        f.write(buf.data)
+    with open(os.path.join(folder, f"{model.name}.bin"), "wb") as f:
+        f.write(data)
+
+
+def write_glb(path, model):
+    """One self-contained binary glTF file, textures included (for previews)."""
+    gltf, data = _gltf(model, True)
+    js = json.dumps(gltf, separators=(",", ":")).encode()
+    js += b" " * (-len(js) % 4)
+    data += b"\0" * (-len(data) % 4)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js) + 8 + len(data)))
+        f.write(struct.pack("<I4s", len(js), b"JSON") + js)
+        f.write(struct.pack("<I4s", len(data), b"BIN\0") + data)
 
 
 def write_obj(folder, model, comment=""):
