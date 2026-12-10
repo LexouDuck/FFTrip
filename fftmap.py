@@ -191,6 +191,13 @@ class MeshFile:
                           if p and p + 640 <= len(data) else None)
         p = ptr[P_MESH_ANIM]
         self.mesh_anim = data[p:p + 14620] if p and p + 14620 <= len(data) else None
+        p = ptr[P_RENDER_PROPS]
+        self.render_props = None
+        if p and p + 896 + 3200 <= len(data):
+            # 896 unknown bytes, then a u16 per polygon slot: 512 textured triangles, 768 textured
+            # quads, 64 untextured triangles, 256 untextured quads. Bits 2-13: hidden when the
+            # camera looks from each of 12 directions (bit 15: lit)
+            self.render_props = np.frombuffer(data, "<u2", 1600, p + 896).copy()
         p = ptr[P_LIGHTS]
         self.background = None
         if p and p + 45 <= len(data):
@@ -301,6 +308,19 @@ def anim_mesh_transform(mesh_anim, index):
 
 # ------------------------------------------------------------------------- map states
 
+def hidden_polygons(props, counts):
+    """Polygons the game never draws, from whatever direction it's looked at:
+    dict(tt, tq, ut, uq) of bool arrays."""
+    never = ((props >> 2) & 0xFFF) == 0xFFF
+    out, start = {}, 0
+    for k, slots, n in zip(("tt", "tq", "ut", "uq"), (512, 768, 64, 256), counts):
+        out[k] = np.zeros(n, bool)
+        m = min(n, slots)
+        out[k][:m] = never[start:start + m]
+        start += slots
+    return out
+
+
 class MapState:
     """Everything needed to build one state of a map (arrangement, time of day, weather): each
     chunk is taken from the state's own files when they have it, else from the initial files."""
@@ -318,6 +338,12 @@ class MapState:
             return None
 
         self.primary = pick("primary")
+        self.hidden = None
+        for mf in mesh_files + initial_files:
+            if mf.primary is not None:
+                if mf.render_props is not None:
+                    self.hidden = hidden_polygons(mf.render_props, mf.primary.counts)
+                break
         self.palettes = pick("palettes")
         self.pal_anim_frames = pick("pal_anim_frames")
         self.tex_anims = pick("tex_anims")

@@ -55,6 +55,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--palette-textures` | one texture per palette used (`_texNN.png`: the whole tileset in palette NN) instead of one per map |
 | `--double-sided` | make every polygon double-sided (leaving out the back-side twins, see below) |
 | `--no-anim-meshes` | leave out the animated mesh parts |
+| `--keep-hidden` | keep the polygons the game never draws (see below) |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
 | `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
 | `--blend` | also write a `.blend` per model, with the looping texture animations set up |
@@ -160,7 +161,9 @@ Per map, from the mesh files:
 Not exported: terrain data (the gameplay tiles: heights, surface types), lighting (three
 directional lights + ambient, which the game applies per vertex; the materials are unlit
 and the normals are kept), the background gradient (its colours are in the manifest), and
-which polygons the game hides from which camera angle.
+which polygons the game hides from which camera angle (walls in front of the camera and
+such). Polygons it hides from every angle, and so never draws, are left out: 278 polygons
+in 28 maps, such as two trees in MAP087 (`--keep-hidden` keeps them).
 
 ### Conventions
 

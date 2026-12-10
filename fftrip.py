@@ -200,12 +200,15 @@ class PolyGroups:
     """All triangles of one mesh part in view space (-x, -y, z), in the game's corner order.
     With drop_twins, polygons that are the back side of an earlier one are left out."""
 
-    def __init__(self, polys, xform, drop_twins=False):
+    def __init__(self, polys, xform, drop_twins=False, hidden=None):
         tex_pos, tex_nrm, tex_uv, tex_pal, tex_key, tex_flat = [], [], [], [], [], []
         black_pos = []
         tex_sets = [(polys.tt_pos, polys.tt_nrm, polys.tt_uv, polys.tt_pal, polys.tt_page),
                     (polys.tq_pos, polys.tq_nrm, polys.tq_uv, polys.tq_pal, polys.tq_page)]
         black_sets = [polys.ut_pos, polys.uq_pos]
+        if hidden is not None:              # leave out the polygons the game never draws
+            tex_sets = [tuple(a[~hidden[k]] for a in s) for s, k in zip(tex_sets, ("tt", "tq"))]
+            black_sets = [a[~hidden[k]] for a, k in zip(black_sets, ("ut", "uq"))]
         if drop_twins:
             keep = [~t for t in _twins([s[0] for s in tex_sets] + black_sets)]
             tex_sets = [tuple(a[k] for a in s) for s, k in zip(tex_sets, keep[:2])]
@@ -303,11 +306,12 @@ def build_part(g, scale, lay):
 
 # --------------------------------------------------------------------------- one map state -> model
 
-def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=textures.palette_layout):
+def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=textures.palette_layout,
+                keep_hidden=False):
     """(model, layout, palettes used, stats); the materials' textures are filled in later."""
     parts = []
     if st.primary is not None:
-        parts.append(("map", PolyGroups(st.primary, None, double_sided)))
+        parts.append(("map", PolyGroups(st.primary, None, double_sided, None if keep_hidden else st.hidden)))
     if anim_meshes:
         for i, polys in sorted(st.anim_meshes.items()):
             if polys.n_polys:
@@ -491,7 +495,8 @@ def rip_map(source, gns_name, names, args, manifest):
         name = folder_name + state_name(state)
         ts = textures.TexState(st)
         built = build_model(st, name, args.scale, args.double_sided, not args.no_anim_meshes,
-                            textures.palette_layout if args.palette_textures else textures.composite_layout)
+                            textures.palette_layout if args.palette_textures else textures.composite_layout,
+                            args.keep_hidden)
         if built is None:
             print(f"  {name}: no polygons, skipped")
             continue
@@ -570,6 +575,8 @@ def main():
                     help="make every polygon double-sided (and leave out the back-side twins the game "
                          "uses for that); by default they're single-sided, as in the game")
     ap.add_argument("--no-anim-meshes", action="store_true", help="leave out the animated mesh parts")
+    ap.add_argument("--keep-hidden", action="store_true",
+                    help="keep the polygons the game never draws (hidden from every camera angle)")
     ap.add_argument("--no-tex-anim", action="store_true", help="don't write texture-animation frame PNGs")
     ap.add_argument("--no-gltf", action="store_true")
     ap.add_argument("--no-dae", action="store_true")
