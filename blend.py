@@ -6,12 +6,14 @@ saves a .blend next to it. Runs inside Blender (3.4 or newer), either as the bpy
     blender -b --factory-startup --python blend.py -- jobs.json
 
 which fftrip.py does by itself with --blend. jobs.json is a list of
-    {gltf, blend, pack, temp_gltf, anims: [{texture, anim, kind, targets: [{rect, files}],
-                                            seq, duration}]}
+    {gltf, blend, pack, temp_gltf, anims: [{texture, anim, prop, kind, playback, looping,
+                                            targets: [{rect, files}], seq, duration}]}
 where `texture` is the base PNG of the material(s) to animate, each target a rectangle
 (u0, v0, u1, v1) of it in glTF UV space with `files` the frame images to show there (crops
-of the texture), `seq` which frame each step of the loop shows and `duration` how long a
-step lasts, in 1/60 s (the scene runs at 60 fps, so one step = `duration` frames).
+of the texture), `seq` which frame each step shows (one loop, or the whole animation for
+one that plays on an event) and `duration` how long a step lasts, in 1/60 s (the scene runs
+at 60 fps, so one step = `duration` frames). `prop` names the mesh objects' custom property
+holding the frame to show, which the actions keyframe.
 """
 import json
 import math
@@ -78,7 +80,7 @@ class _Graph:
         return m.outputs[0]
 
 
-def _animate_material(mat, base, anims, load_image):
+def _animate_material(mat, base, anims, load_sheet):
     """Insert the animations between `base` (the material's texture node) and whatever its
     colour and alpha fed: in each animated rectangle, the frame image the animation's frame
     counter picks replaces the texture."""
@@ -94,55 +96,108 @@ def _animate_material(mat, base, anims, load_image):
     x, y = base.location.x, base.location.y - 350
     # palette animations first: their rectangles can include UV animations' first frame
     for a in sorted(anims, key=lambda a: a["kind"] != "palette"):
-        step = g.node("ShaderNodeValue", x, y, label=f"anim{a['anim']:02d} frame")
-        step.name = f"fftrip_anim{a['anim']:02d}_frame"
+        # the frame to show, from the object's custom property (-1: not playing, the texture as is)
+        attr = g.node("ShaderNodeAttribute", x, y, attribute_type="OBJECT", attribute_name=a["prop"],
+                      label=a["prop"])
+        step = attr.outputs["Fac"]
+        playing = g.math("GREATER_THAN", step, -0.5, x, y - 180)
         for t in a["targets"]:
             u0, v0, u1, v1 = t["rect"]
             bv0, bv1 = 1.0 - v1, 1.0 - v0             # glTF v runs down, Blender's up
-            # UVs inside the rectangle -> 0..1 across the frame image
+            # UVs inside the rectangle -> 0..1 across it
             mp = g.node("ShaderNodeMapping", x + 200, y, vector_type="POINT")
             g.link(uv, mp.inputs["Vector"])
             mp.inputs["Scale"].default_value = (1.0 / (u1 - u0), 1.0 / (bv1 - bv0), 1.0)
             mp.inputs["Location"].default_value = (-u0 / (u1 - u0), -bv0 / (bv1 - bv0), 0.0)
-            texs = []
-            for j, f in enumerate(t["files"]):
-                n = g.node("ShaderNodeTexImage", x + 400, y - 260 * j, image=load_image(f),
-                           interpolation=base.interpolation, extension="EXTEND", label=f)
-                g.link(mp.outputs[0], n.inputs["Vector"])
-                texs.append(n)
-            c, al = texs[0].outputs["Color"], texs[0].outputs["Alpha"]
-            for j, n in enumerate(texs[1:], 1):
-                eq = g.node("ShaderNodeMath", x + 700, y - 260 * j, operation="COMPARE")
-                g.link(step.outputs[0], eq.inputs[0])
-                eq.inputs[1].default_value = j
-                eq.inputs[2].default_value = 0.5
-                c = g.mix("RGBA", eq.outputs[0], c, n.outputs["Color"], x + 900, y - 260 * j)
-                al = g.mix("FLOAT", eq.outputs[0], al, n.outputs["Alpha"], x + 1100, y - 260 * j)
-            m = g.math("GREATER_THAN", sep.outputs[0], u0, x + 1300, y)
-            m = g.math("MULTIPLY", m, g.math("LESS_THAN", sep.outputs[0], u1, x + 1300, y - 150), x + 1500, y)
-            m = g.math("MULTIPLY", m, g.math("GREATER_THAN", sep.outputs[1], bv0, x + 1300, y - 300), x + 1500, y - 150)
-            m = g.math("MULTIPLY", m, g.math("LESS_THAN", sep.outputs[1], bv1, x + 1300, y - 450), x + 1500, y - 300)
-            color = g.mix("RGBA", m, color, c, x + 1700, y)
-            alpha = g.mix("FLOAT", m, alpha, al, x + 1900, y)
-            y -= 260 * max(len(texs), 2) + 200
-        _keyframe(g.nt, step, a["seq"], a["duration"])
+            st = g.node("ShaderNodeSeparateXYZ", x + 400, y)
+            g.link(mp.outputs[0], st.inputs[0])
+            s_, t_ = st.outputs[0], st.outputs[1]
+            # the frames are stacked in one sheet image, frame 0 at the bottom: t -> (t + frame) / K
+            k = len(t["files"])
+            sheet = load_sheet(t["files"], f"{a['prop']}_part{a['targets'].index(t)}_frames")
+            row = g.math("MULTIPLY_ADD", t_, 1.0 / k, x + 600, y)
+            g.link(g.math("DIVIDE", g.math("MAXIMUM", step, 0.0, x + 400, y - 150), float(k), x + 500, y - 150),
+                   row.node.inputs[2])
+            cv = g.node("ShaderNodeCombineXYZ", x + 800, y)
+            g.link(s_, cv.inputs[0])
+            g.link(row, cv.inputs[1])
+            n = g.node("ShaderNodeTexImage", x + 1000, y, image=sheet, interpolation=base.interpolation,
+                       extension="EXTEND", label=sheet.name)
+            g.link(cv.outputs[0], n.inputs["Vector"])
+            # inside the rectangle and playing
+            m = g.math("MULTIPLY", g.math("GREATER_THAN", s_, 0.0, x + 1300, y),
+                       g.math("LESS_THAN", s_, 1.0, x + 1300, y - 150), x + 1500, y)
+            m = g.math("MULTIPLY", m, g.math("GREATER_THAN", t_, 0.0, x + 1300, y - 300), x + 1500, y - 150)
+            m = g.math("MULTIPLY", m, g.math("LESS_THAN", t_, 1.0, x + 1300, y - 450), x + 1500, y - 300)
+            m = g.math("MULTIPLY", m, playing, x + 1500, y - 450)
+            color = g.mix("RGBA", m, color, n.outputs["Color"], x + 1700, y)
+            alpha = g.mix("FLOAT", m, alpha, n.outputs["Alpha"], x + 1900, y)
+            y -= 700
     for s in color_to:
         g.link(color, s)
     for s in alpha_to:
         g.link(alpha, s)
 
 
-def _keyframe(nt, node, seq, duration):
-    out = node.outputs[0]
-    for k, v in enumerate(list(seq) + [seq[0]]):
-        out.default_value = v
-        out.keyframe_insert("default_value", frame=1 + k * duration)
-    path = f'nodes["{node.name}"].outputs[0].default_value'
-    for fc in _fcurves(nt.animation_data.action):
-        if fc.data_path == path:
-            for kp in fc.keyframe_points:
-                kp.interpolation = "CONSTANT"
-            fc.modifiers.new("CYCLES")
+def _actions(bpy, objects, anims):
+    """The animations' frame counters are custom properties of the mesh objects, keyframed in
+    actions: one with the looping animations, assigned to every mesh object, and one per
+    animation that plays on a scripted event (with the looping ones too), kept with a fake
+    user for the Action Editor. Returns the length of the looping action's loop."""
+    looping = [a for a in anims if a["looping"]]
+    events = {}
+    for a in anims:
+        if not a["looping"]:
+            events.setdefault(a["anim"], []).append(a)
+    for o in objects:
+        for a in anims:
+            o[a["prop"]] = 0.0 if a["looping"] else -1.0
+    if not objects or not anims:
+        return 0
+
+    def keys(obj, a, cyclic):
+        path = f'["{a["prop"]}"]'
+        seq = list(a["seq"]) + ([a["seq"][0]] if cyclic else [])
+        if not cyclic:
+            obj[a["prop"]] = -1.0
+            obj.keyframe_insert(path, frame=0)          # not playing before it starts
+        for k, v in enumerate(seq):
+            obj[a["prop"]] = float(v)
+            obj.keyframe_insert(path, frame=1 + k * a["duration"])
+        for fc in _fcurves(obj.animation_data.action):
+            if fc.data_path == path:
+                for kp in fc.keyframe_points:
+                    kp.interpolation = "CONSTANT"
+                if cyclic:
+                    fc.modifiers.new("CYCLES")
+
+    def make(name, items):
+        act = bpy.data.actions.new(name)
+        first = objects[0]
+        first.animation_data_create()
+        first.animation_data.action = act
+        for a, cyclic in items:
+            keys(first, a, cyclic)
+        act.use_fake_user = True
+        return act
+
+    acts = []
+    if looping:
+        acts.append(make("texture animations (looping)", [(a, True) for a in looping]))
+    for i, evs in sorted(events.items()):
+        kind = evs[0]["playback"]
+        acts.append(make(f"texture animation {i:02d} ({kind})",
+                         [(a, True) for a in looping] + [(a, a["playback"] == "trigger-loop") for a in evs]))
+    default = acts[0] if looping else None
+    for o in objects:
+        o.animation_data_create()
+        o.animation_data.action = default
+        if default is not None and hasattr(o.animation_data, "action_slot") and default.slots:
+            o.animation_data.action_slot = default.slots[0]       # Blender 4.4+: share the slot
+    for o in objects:                                              # reset the properties' values
+        for a in anims:
+            o[a["prop"]] = 0.0 if a["looping"] else -1.0
+    return max([len(a["seq"]) * a["duration"] for a in looping] or [0])
 
 
 def _frame_view(bpy):
@@ -180,8 +235,18 @@ def make_blend(job):
         bpy.ops.import_scene.gltf(filepath=job["gltf"])
     folder = os.path.dirname(os.path.abspath(job["blend"]))
 
-    def load_image(f):
-        return bpy.data.images.load(os.path.join(folder, f), check_existing=True)
+    def load_sheet(files, name):
+        """The frame images stacked in one image (frame 0 at the bottom), packed in the .blend."""
+        frames = [bpy.data.images.load(os.path.join(folder, f)) for f in files]
+        w, h = frames[0].size
+        sheet = bpy.data.images.new(name, w, h * len(frames), alpha=True)
+        px = []
+        for f in frames:
+            px += list(f.pixels)                      # bottom row first, as Blender stores them
+            bpy.data.images.remove(f)
+        sheet.pixels.foreach_set(px)
+        sheet.pack()
+        return sheet
 
     by_texture = {}
     for a in job["anims"]:
@@ -194,8 +259,9 @@ def make_blend(job):
             if node.type == "TEX_IMAGE" and node.image is not None:
                 anims = by_texture.get(os.path.basename(node.image.filepath))
                 if anims:
-                    _animate_material(mat, node, anims, load_image)
-                    periods += [len(a["seq"]) * a["duration"] for a in anims]
+                    _animate_material(mat, node, anims, load_sheet)
+                    periods += [len(a["seq"]) * a["duration"] for a in anims if a["looping"]]
+    _actions(bpy, [o for o in bpy.data.objects if o.type == "MESH"], job["anims"])
     scene = bpy.context.scene
     scene.render.fps = FPS
     scene.frame_start = 1

@@ -360,9 +360,14 @@ def model_hash(model):
 # --------------------------------------------------------------------------- .blend
 
 def _steps(a):
-    """Distinct frame shown at each step of one loop of an animation."""
+    """Distinct frame shown at each step of one loop of an animation (of the whole animation,
+    for one that plays on an event)."""
     n = len(a["src"])
-    order = list(range(n)) + (list(range(n - 1, -1, -1)) if a["playback"] == "pingpong" else [])
+    order = list(range(n))
+    if a["playback"] == "pingpong":
+        order += list(range(n - 1, -1, -1))
+    elif a["playback"] == "trigger-reverse":
+        order = order[::-1]
     return [a["src"][k] for k in order]
 
 
@@ -385,14 +390,15 @@ def blend_job(folder, name, lay, anims, args):
     """What blend.py needs to make <name>.blend: the glTF and the looping texture animations."""
     out = []
     for a in anims:
-        if not a["looping"] or not a["duration"] or len(a["frames"]) < 2:
+        if not a["duration"] or (a["looping"] and len(a["frames"]) < 2) or a["playback"] == "disabled":
             continue
         img = lay.images[a["image"]]
         files = textures.frame_files(name, lay, a)
         targets = [dict(rect=[u0 / 256, v0 / img.height, u1 / 256, v1 / img.height],
                         files=[f[t] for f in files]) for t, (v0, v1, u0, u1) in enumerate(a["targets"])]
         out.append(dict(texture=f"{name}{img.suffix}.png", anim=a["anim"], kind=a["kind"],
-                        targets=targets, seq=_steps(a), duration=a["duration"]))
+                        prop=f"fftrip{img.suffix}_anim{a['anim']:02d}", playback=a["playback"],
+                        looping=a["looping"], targets=targets, seq=_steps(a), duration=a["duration"]))
     gltf = os.path.abspath(os.path.join(folder, f"{name}.gltf"))
     return dict(gltf=gltf, blend=gltf[:-5] + ".blend", pack=args.blend_pack,
                 temp_gltf=args.no_gltf, anims=out)

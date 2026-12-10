@@ -77,10 +77,20 @@ event) and for how long (`frame_duration_60ths`, per step).
 
 With `--blend`, fftrip also makes a `.blend` of each model, in which the looping animations
 play (press play in the timeline; the viewport opens in Material Preview). The scene runs at
-60 fps, the game's frame rate, so each frame lasts as long as in the game. In each animated
-material, a `fftrip_animAA_frame` Value node, keyframed and looping (Cycles modifier), picks
-which frame PNG is shown in the animation's rectangle of the texture. Animations that only
-play on a scripted event aren't set up (their frames are still in the PNGs).
+60 fps, the game's frame rate, so each frame lasts as long as in the game.
+
+Animations that play on a scripted event (MAP001's gate opening, for instance) are there
+too, as actions of their own. To watch one: select the `map` object, open the Dope Sheet's
+**Action Editor**, and pick `texture animation AA (trigger)` in its action menu (the
+default action is `texture animations (looping)`); then play from frame 0. Each event's
+action also keeps the looping animations going. `trigger-reverse` animations play their
+frames backwards (a gate closing). Do the same on `animated_mesh_N` objects if the
+animation is on one of them; the scene's end frame may need raising for long ones.
+
+How it works: each animation's current frame is a custom property of the mesh objects
+(`fftrip_tex_animAA`, -1 when it isn't playing), keyframed in those actions. In the
+material, an Attribute node reads it and shows that frame in the animation's rectangle of
+the texture, taken from a sheet image of all its frames (packed in the `.blend`).
 
 fftrip makes the `.blend` files by running Blender in the background on the `.gltf` (if
 `fftrip.py` itself runs inside Blender's Python, or one where the `bpy` module is installed,
