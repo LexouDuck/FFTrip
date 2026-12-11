@@ -24,6 +24,7 @@ import numpy as np
 
 import export
 import fftmap
+import meshanim
 import textures
 from fftmap import state_label, state_name
 
@@ -315,8 +316,7 @@ def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=te
     if anim_meshes:
         for i, polys in sorted(st.anim_meshes.items()):
             if polys.n_polys:
-                parts.append((f"animated_mesh_{i}",
-                              PolyGroups(polys, fftmap.anim_mesh_transform(st.mesh_anim, i), double_sided)))
+                parts.append((f"animated_mesh_{i}", PolyGroups(polys, None, double_sided)))
     if not parts:
         return None
     keys = np.concatenate([g.tex_key for _, g in parts])
@@ -343,7 +343,35 @@ def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=te
                              for k in sorted(prims, key=lambda k: materials[k]["name"])]))
     stats = dict(normals_turned=f"{n_turned} of {n_tex} textured triangles")
     used = sorted({int(p) for p in keys[:, 0]})
-    return export.Ripped(name, materials, objs), lay, used, stats
+    rig, animations = mesh_animations(st, [int(o[14:]) for o, _ in parts if o.startswith("animated_mesh_")], scale)
+    return export.Ripped(name, materials, objs, rig=rig, animations=animations), lay, used, stats
+
+
+def mesh_animations(st, meshes, scale):
+    """Rest pose of the animated meshes (where the game puts them as the map loads) and their
+    animations, one per animation state that moves something (state 0 plays by itself, the
+    others on events)."""
+    if not meshes:
+        return {}, []
+    still = dict(rot=np.zeros(3), pos=np.zeros(3), scale=np.ones(3))
+    if st.mesh_anim is None:
+        return {f"animated_mesh_{n}": dict(still, parent=None) for n in meshes}, []
+    links, anims = meshanim.map_animations(st.mesh_anim, meshes)
+    first = next((a["meshes"] for a in anims if a["state"] == 0), {})
+    rig = {}
+    for n in meshes:
+        v = {k: first[n][k][0] for k in ("rot", "pos", "scale")} if n in first else dict(still)
+        rig[f"animated_mesh_{n}"] = dict(rot=v["rot"], pos=v["pos"] * scale, scale=v["scale"],
+                                         parent=f"animated_mesh_{links[n]}" if links[n] else None)
+    out = []
+    for a in anims:
+        if not a["moving"]:
+            continue
+        name = "mesh animations" if a["state"] == 0 else f"mesh animations, state {a['state']} (event)"
+        out.append(dict(name=name, state=a["state"], frames=a["frames"], loops=a["loops"],
+                        channels={f"animated_mesh_{n}": dict(rot=v["rot"], pos=v["pos"] * scale, scale=v["scale"])
+                                  for n, v in a["meshes"].items()}))
+    return rig, out
 
 
 def model_hash(model):
@@ -358,6 +386,14 @@ def model_hash(model):
         t = model.materials[k]["texture"]
         if t is not None:
             h.update(t.tobytes())
+    for part in sorted(model.rig):
+        h.update(repr(sorted((k, np.round(v, 6).tolist() if isinstance(v, np.ndarray) else v)
+                             for k, v in model.rig[part].items())).encode())
+    for a in model.animations:
+        h.update(a["name"].encode())
+        for part in sorted(a["channels"]):
+            for k in ("rot", "pos", "scale"):
+                h.update(np.ascontiguousarray(np.round(a["channels"][part][k], 6)).tobytes())
     return h.hexdigest()
 
 
@@ -568,7 +604,9 @@ def rip_map(source, gns_name, names, args, manifest):
         if args.preview and written == 0:
             export.write_glb(os.path.join(folder, "preview.glb"), model)
         if args.blend:
-            args.blend_jobs.append(blend_job(folder, name, lay, anims, args))
+            job = blend_job(folder, name, lay, anims, args)
+            job["mesh_frames"] = next((a["frames"] for a in model.animations if a["state"] == 0 and a["loops"]), 0)
+            args.blend_jobs.append(job)
         if not args.no_dae:
             export.write_dae(folder, model)
         if not args.no_obj:

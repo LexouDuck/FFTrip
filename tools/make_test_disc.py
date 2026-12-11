@@ -119,11 +119,12 @@ def initial_mesh():
     struct.pack_into("<16H", pal_frames, 32, *([ps1(255, 255, 0)] * 16))   # frame 1: all yellow
     anim = bytearray(14620)
     anim[0:8] = bytes([1, 0, 0, 0, 128, 0, 0, 0])
-    k = struct.pack("<40h", 0, 1024, 0, 0, 70, -10, 98, 0, 4096, 4096, 4096, *([0] * 29))
-    anim[8:88] = k                                            # keyframe 1: 90 deg around y, moved
+    k = struct.pack("<40h", 0, 1024, 0, 0, 70, -10, 98, 0, 4096, 4096, 4096, *([0] * 19),
+                    5, 6, 5, 5, 5, 5, 5, 5, 5, 0)
+    anim[8:88] = k              # keyframe 1: by 90 deg around y (tween by), to a place (tween to)
     sets = 8 + 128 * 80
     anim[sets:sets + 8] = bytes([2, 0, 0, 0, 16, 0, 64, 0])
-    anim[sets + 8] = 1                                        # mesh 1, instruction 0 -> keyframe 1
+    anim[sets + 8:sets + 12] = bytes([1, 1, 120, 0])          # mesh 1: keyframe 1 over 2 s, again
     return mesh_file({0x40: primary, 0x44: palettes(), 0x64: lights((10, 20, 120), (200, 200, 255)),
                       0x6C: bytes(tex_anim), 0x70: bytes(pal_frames), 0x8C: bytes(anim), 0x90: door})
 

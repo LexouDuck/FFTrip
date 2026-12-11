@@ -55,18 +55,34 @@ def load(path, anim=None, frame=0):
                 nt = len(out) // len(times)
                 trs[node]["w"] = out[k * nt:(k + 1) * nt]
             else:
-                trs[node][{"translation": "t", "rotation": "r", "scale": "s"}[path_]] = np.array(out[k], float)
+                v = np.array(out[k], float)
+                if k > 0 and times[k] > frame / 60:             # between two keys: interpolate
+                    f = (frame / 60 - times[k - 1]) / (times[k] - times[k - 1])
+                    v = np.array(out[k - 1], float) * (1 - f) + v * f
+                    if path_ == "rotation":
+                        v /= np.linalg.norm(v)
+                trs[node][{"translation": "t", "rotation": "r", "scale": "s"}[path_]] = v
 
     texs = []
     for t in gl.get("textures", []):
         img = gl["images"][t["source"]]
         texs.append(np.asarray(Image.open(os.path.join(folder, img["uri"])).convert("RGBA")).astype(np.float32) / 255)
+    parent = {c: i for i, n in enumerate(gl["nodes"]) for c in n.get("children", [])}
+
+    def world(i):
+        x = trs[i]
+        m = np.eye(4)
+        m[:3, :3] = _q2m(x["r"]) * x["s"]
+        m[:3, 3] = x["t"]
+        return world(parent[i]) @ m if i in parent else m
     tris = []
     for ni, node in enumerate(gl["nodes"]):
         if "mesh" not in node:
             continue
         x = trs[ni]
-        M = _q2m(x["r"]) * x["s"]
+        W4 = world(ni)
+        M = W4[:3, :3]
+        x = dict(x, t=W4[:3, 3])
         mesh = gl["meshes"][node["mesh"]]
         w = x["w"] if x["w"] is not None else mesh.get("weights")
         for p in mesh["primitives"]:

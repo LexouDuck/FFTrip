@@ -18,14 +18,77 @@ from xml.sax.saxutils import escape
 import numpy as np
 from PIL import Image
 
+import meshanim
+
 UNLIT = "KHR_materials_unlit"
 GENERATOR = "fftrip"
 
 
 class Ripped:
-    def __init__(self, name, materials, objects, extras=None):
+    """rig: {part: dict(parent=part or None, rot (degrees, x then y then z), pos, scale)}, the
+    rest pose of parts that move: their vertices are rotated, scaled, moved, then transformed
+    by their parent. animations: [dict(name, frames, channels={part: dict(rot, pos, scale)})],
+    values per 1/60 s as (frames + 1, 3) arrays."""
+
+    def __init__(self, name, materials, objects, extras=None, rig=None, animations=None):
         self.name, self.materials, self.objects = name, materials, objects
         self.extras = extras or {}
+        self.rig = rig or {}
+        self.animations = animations or []
+
+
+def _local(r):
+    m = np.eye(4)
+    m[:3, :3] = np.diag(r["scale"]) @ meshanim.rotation_matrix(r["rot"])
+    m[:3, 3] = r["pos"]
+    return m
+
+
+def world_matrix(model, part):
+    """4x4 rest-pose matrix of a part (identity if it doesn't move)."""
+    m = np.eye(4)
+    while part in model.rig:
+        m = _local(model.rig[part]) @ m
+        part = model.rig[part]["parent"]
+    return m
+
+
+def baked(model):
+    """The model's objects with moving parts put in their rest pose, for formats without
+    node transforms."""
+    out = []
+    for oname, prims in model.objects:
+        if oname not in model.rig:
+            out.append((oname, prims))
+            continue
+        m = world_matrix(model, oname)
+        lin = m[:3, :3]
+        nm = np.linalg.pinv(lin).T          # a mesh can be scaled to nothing (hidden until an event)
+        flip = np.linalg.det(lin) < 0
+        new = []
+        for p in prims:
+            q = dict(p)
+            q["pos"] = p["pos"] @ lin.T + m[:3, 3]
+            n = p["nrm"] @ nm.T
+            q["nrm"] = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+            q["tris"] = p["tris"][:, ::-1] if flip else p["tris"]
+            new.append(q)
+        out.append((oname, new))
+    return out
+
+
+def _reduce(values, tol=1e-5):
+    """Indices of the samples to keep: the others are within tol of the line through their
+    kept neighbours."""
+    keep = [0]
+    for i in range(1, len(values) - 1):
+        a, b = keep[-1], i + 1
+        t = (i - a) / (b - a)
+        if np.abs(values[a] + (values[b] - values[a]) * t - values[i]).max() > tol:
+            keep.append(i)
+    if len(values) > 1:
+        keep.append(len(values) - 1)
+    return np.array(keep)
 
 
 class _Buf:
@@ -120,7 +183,9 @@ def _gltf(model, embed_textures):
 
     nodes = [dict(name=model.name, children=[])]
     meshes = []
-    for oname, prims in model.objects:
+    move, turn = {}, {}                  # node indices of moving parts
+    order = sorted(model.objects, key=lambda o: _depth(model, o[0]))
+    for oname, prims in order:
         if not prims:
             continue
         gprims = []
@@ -133,20 +198,64 @@ def _gltf(model, embed_textures):
                                indices=buf.accessor(p["tris"].reshape(-1).astype(np.uint32),
                                                     5125, "SCALAR", 34963)))
         meshes.append(dict(name=oname, primitives=gprims))
-        nodes.append(dict(name=oname, mesh=len(meshes) - 1))
-        nodes[0]["children"].append(len(nodes) - 1)
+        if oname in model.rig:
+            # moved and scaled, then turned, then the mesh: the game rotates before it scales
+            r = model.rig[oname]
+            up = turn.get(r["parent"], 0)
+            nodes.append(dict(name=f"{oname}_move", translation=[float(x) for x in r["pos"]],
+                              scale=[float(x) for x in r["scale"]], children=[len(nodes) + 1]))
+            move[oname] = len(nodes) - 1
+            nodes[up].setdefault("children", []).append(len(nodes) - 1)
+            nodes.append(dict(name=f"{oname}_turn", children=[len(nodes) + 1],
+                              rotation=[float(x) for x in meshanim.quaternions(r["rot"][None])[0]]))
+            turn[oname] = len(nodes) - 1
+            nodes.append(dict(name=oname, mesh=len(meshes) - 1))
+        else:
+            nodes.append(dict(name=oname, mesh=len(meshes) - 1))
+            nodes[0]["children"].append(len(nodes) - 1)
+    animations = []
+    for anim in model.animations:
+        channels, samplers = [], []
+        times = np.arange(anim["frames"] + 1, dtype=np.float64) / 60.0
+        for part, v in anim["channels"].items():
+            if part not in move:
+                continue
+            rest = model.rig[part]
+            for path, node, vals, restv in (
+                    ("translation", move[part], v["pos"], rest["pos"]),
+                    ("scale", move[part], v["scale"], rest["scale"]),
+                    ("rotation", turn[part], meshanim.quaternions(v["rot"]), meshanim.quaternions(rest["rot"][None])[0])):
+                if np.ptp(vals, axis=0).max() < 1e-6 and np.abs(vals[0] - restv).max() < 1e-6:
+                    continue                 # stays in its rest pose
+                keep = _reduce(vals)
+                samplers.append(dict(input=buf.accessor(times[keep].astype(np.float32), 5126, "SCALAR", None, True),
+                                     output=buf.accessor(vals[keep].astype(np.float32), 5126,
+                                                         "VEC4" if path == "rotation" else "VEC3"),
+                                     interpolation="LINEAR"))
+                channels.append(dict(sampler=len(samplers) - 1, target=dict(node=node, path=path)))
+        if channels:
+            animations.append(dict(name=anim["name"], channels=channels, samplers=samplers))
     while len(buf.data) % 4:
         buf.data.append(0)
     gltf = dict(asset=dict(version="2.0", generator=GENERATOR), scene=0,
                 scenes=[dict(name=model.name, nodes=[0])], nodes=nodes, meshes=meshes,
                 materials=materials, bufferViews=buf.views, accessors=buf.accessors,
                 buffers=[dict(byteLength=len(buf.data))], extensionsUsed=[UNLIT])
+    if animations:
+        gltf["animations"] = animations
     if images:
         gltf.update(images=images, textures=textures,
                     samplers=[dict(magFilter=9728, minFilter=9728, wrapS=33071, wrapT=33071)])
     if model.extras:
         gltf["asset"]["extras"] = model.extras
     return gltf, bytes(buf.data)
+
+
+def _depth(model, part):
+    d = 0
+    while part in model.rig and model.rig[part]["parent"]:
+        part, d = model.rig[part]["parent"], d + 1
+    return d
 
 
 def write_gltf(folder, model):
@@ -179,7 +288,7 @@ def write_obj(folder, model, comment=""):
         L.append(f"# {comment}")
     L.append(f"mtllib {name}.mtl")
     base = 1
-    for oname, prims in model.objects:
+    for oname, prims in baked(model):
         if not prims:
             continue
         L.append(f"o {oname}")
@@ -245,7 +354,7 @@ def write_dae(folder, model):
         X.append(f'<material id="{mid[k]}" name="{model.materials[k]["name"]}"><instance_effect url="#{mid[k]}_fx"/></material>')
     X.append("</library_materials><library_geometries>")
     nodes = []
-    for oname, prims in model.objects:
+    for oname, prims in baked(model):
         if not prims:
             continue
         gid = f"{name}_{oname}"

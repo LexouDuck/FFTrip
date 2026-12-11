@@ -5,7 +5,7 @@ ready-to-upload folders, one per map, each containing
 
 | file | contents |
 |---|---|
-| `<name>.gltf` + `<name>.bin` | glTF 2.0: node `map` (the map) + `animated_mesh_N` (the map's moving parts, placed as the map loads), unlit materials |
+| `<name>.gltf` + `<name>.bin` | glTF 2.0: node `map` (the map) + `animated_mesh_N` (the map's moving parts, with their animations), unlit materials |
 | `<name>.dae` | COLLADA 1.4.1, same content |
 | `<name>.obj` / `.mtl` | Wavefront OBJ, one object per part |
 | `<name>_tex.png` | the map's texture, each tile in its own palette (shared by all three formats; see below) |
@@ -85,15 +85,21 @@ too, as actions of their own. To watch one: select the `map` object, open the Do
 **Action Editor**, and pick `texture animation AA (trigger)` in its action menu (the
 default action is `texture animations (looping)`); then play from frame 0. Each event's
 action also keeps the looping animations going. `trigger-reverse` animations play their
-frames backwards (a gate closing).
+frames backwards (a gate closing). Do the same on `animated_mesh_N` objects if the
+animation is on one of them; the scene's end frame may need raising for long ones.
 
 The game often changes several parts of the texture for one event: MAP001's gate opening
 is four animations (both sides of the gate, its shadow on the floor and on the wall).
 Event animations that look like they belong together (same playback, number of frames and
 timing, each changing a different part of the texture) also get a shared action, like
 `texture animations 01, 02, 03, 04 (trigger)`, which plays them all at once. That's a
-guess from the data: the game's event scripts say which ones it actually plays together. Do the same on `animated_mesh_N` objects if the
-animation is on one of them; the scene's end frame may need raising for long ones.
+guess from the data: the game's event scripts say which ones it actually plays together.
+
+Mesh animations (the windmill turning in MAP103, the gears in MAP073…) come in through the
+glTF and play by themselves. Those the game only plays on an event (the airships in MAP055,
+gates…) each get a hidden collection, `mesh animations, state N (event)`, holding linked
+copies of the animated meshes playing it: to watch one, hide the `animated meshes`
+collection and show that one (eye icons in the Outliner), then play from frame 0.
 
 How it works: each animation's current frame is a custom property of the mesh objects
 (`fftrip_tex_animAA`, -1 when it isn't playing), keyframed in those actions. In the
@@ -144,10 +150,17 @@ Per map, from the mesh files:
 
 * the **primary mesh**: textured triangles and quads (quads are split in two) and the
   untextured polygons, which the game always draws black (material `untextured_black`);
-* the **animated meshes** (up to 8 per map: drawbridges, doors, moving platforms…) as
-  separate parts, placed at the first keyframe of their first animation, as
-  [GaneshaDx](https://github.com/Garmichael/GaneshaDx)'s glTF export does. Their movement
-  itself isn't exported;
+* the **animated meshes** (up to 8 per map: windmills, gears, gates, airships…) as
+  separate parts, with their animations, played as
+  [GaneshaDx](https://github.com/Garmichael/GaneshaDx) plays them: each mesh follows a
+  list of steps, each turning, moving and scaling it to (or by) a keyframe over some time,
+  or swinging it back and forth, and can be attached to another animated mesh. In the
+  glTF, each is a node `animated_mesh_N_move` (position, scale) holding
+  `animated_mesh_N_turn` (rotation) holding the mesh, and `mesh animations` is what the
+  game plays as the map loads, looping if it loops (sampled at 60 fps). The game can switch
+  to other lists on events: those are the glTF's other animations, `mesh animations, state
+  N (event)`. OBJ and COLLADA have the meshes where the game first puts them, without
+  animation;
 * the texture (256×1024, 4 bits per pixel, four 256×256 pages stacked), which each polygon
   colours with one of 16 palettes. Since almost every texel is only ever used with one
   palette (98% of them), fftrip makes a single texture per map, like a tilemap with a

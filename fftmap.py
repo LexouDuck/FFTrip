@@ -16,7 +16,6 @@ GNS: rows of 20 bytes
 Mesh file: a 196-byte header of u32 pointers (0 = chunk absent), then the chunks.
 Texture file: 256 x 1024 4-bit palette indices (4 texture pages of 256 x 256, stacked).
 """
-import math
 import struct
 
 import numpy as np
@@ -273,37 +272,6 @@ def pal_anim(row):
     a["playback"] = PAL_MODES.get(a["mode"], "unknown")
     a["looping"] = a["playback"] in ("loop", "pingpong")
     return a
-
-
-# ------------------------------------------------------------------------- animated mesh placement
-
-def _rot(axis, deg):
-    a = math.radians(deg)
-    c, s = math.cos(a), math.sin(a)
-    if axis == 0:
-        return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
-    if axis == 1:
-        return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
-    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
-
-
-def anim_mesh_transform(mesh_anim, index):
-    """(M 3x3, t 3) placing animated mesh `index` (1..8) at the first keyframe of its first
-    instruction, in GaneshaDx's view space (-x, -y, z), as GaneshaDx's glTF export does.
-    None if the mesh has no usable keyframe (it is then left where it is)."""
-    if mesh_anim is None:
-        return None
-    sets = 8 + 128 * 80 + 8
-    frame_id = mesh_anim[sets + 64 * (index - 1)]
-    if not 1 <= frame_id <= 128:
-        return None
-    k = np.frombuffer(mesh_anim, "<i2", 40, 8 + (frame_id - 1) * 80).astype(np.float64)
-    rot = [-k[0] / 4096 * 360, -k[1] / 4096 * 360, k[2] / 4096 * 360]
-    scale = k[8:11] / 4096
-    scale = np.where(scale == 0, 1.0, scale)       # an all-zero keyframe would make the mesh vanish
-    m = np.diag(scale) @ _rot(2, rot[2]) @ _rot(1, rot[1]) @ _rot(0, rot[0])
-    t = np.array([-k[4], -k[5], k[6]])
-    return m, t
 
 
 # ------------------------------------------------------------------------- map states

@@ -206,6 +206,74 @@ def _actions(bpy, objects, anims, groups=()):
     return max([len(a["seq"]) * a["duration"] for a in looping] or [0])
 
 
+def _event_meshes(bpy, gltf_path):
+    """Put the animated meshes (their _move / _turn empties and the meshes under them) in an
+    "animated meshes" collection, playing the animation the game plays by itself (state 0)
+    or none, and give each event's animation (state N) a hidden collection of linked copies of
+    them playing it, so it can be watched by showing that collection instead."""
+    import json
+    with open(gltf_path, encoding="utf-8") as f:
+        nodes = json.load(f)["nodes"]
+    rest = {}
+    for n in nodes:                          # glTF's y-up -> Blender's z-up, as the importer does
+        t, r, sc = n.get("translation", [0, 0, 0]), n.get("rotation", [0, 0, 0, 1]), n.get("scale", [1, 1, 1])
+        rest[n.get("name")] = ((t[0], -t[2], t[1]), (r[3], r[0], -r[2], r[1]), (sc[0], sc[2], sc[1]))
+    moving = [o for o in bpy.data.objects if o.name.startswith("animated_mesh_") and o.name.endswith(("_move", "_turn"))]
+    if not moving:
+        return
+    events = sorted({a for a in bpy.data.actions if a.name.startswith("mesh animations, state")}, key=lambda a: a.name)
+    for o in moving:
+        ad = o.animation_data
+        if ad is None:
+            continue
+        for t in list(ad.nla_tracks):        # the importer's (muted) tracks of the other animations
+            ad.nla_tracks.remove(t)
+        if ad.action in events:              # not played until an event: back to the rest pose
+            ad.action = None
+            o.rotation_mode = "QUATERNION"
+            o.location, o.rotation_quaternion, o.scale = rest.get(o.name, o.matrix_basis.decompose())
+    roots = [o for o in moving if o.name.endswith("_move") and not (o.parent and o.parent.name.startswith("animated_mesh_"))]
+    scene = bpy.context.scene
+    main = bpy.data.collections.new("animated meshes")
+    scene.collection.children.link(main)
+
+    def subtree(o):
+        yield o
+        for c in o.children:
+            yield from subtree(c)
+    for r in roots:
+        for o in subtree(r):
+            for c in list(o.users_collection):
+                c.objects.unlink(o)
+            main.objects.link(o)
+    for act in events:
+        coll = bpy.data.collections.new(act.name)
+        scene.collection.children.link(coll)
+        slots = {s.identifier: s for s in getattr(act, "slots", [])}
+
+        def copy(o, parent):
+            c = o.copy()                     # shares the mesh, materials and texture actions
+            coll.objects.link(c)
+            c.parent = parent
+            c.matrix_parent_inverse = o.matrix_parent_inverse.copy()
+            if o in moving:
+                slot = slots.get("OB" + o.name)
+                if slot is not None or not slots:
+                    c.animation_data_create()
+                    c.animation_data.action = act
+                    if slot is not None:
+                        c.animation_data.action_slot = slot
+                elif c.animation_data:
+                    c.animation_data.action = None
+            for ch in o.children:
+                copy(ch, c)
+        for r in roots:
+            copy(r, r.parent)
+        lc = next(l for l in scene.view_layers[0].layer_collection.children if l.collection == coll)
+        lc.hide_viewport = True
+        coll.hide_render = True
+
+
 def _frame_view(bpy):
     """Material preview, looking at the whole map."""
     import mathutils
@@ -235,6 +303,7 @@ def make_blend(job):
                  bpy.data.lights, bpy.data.images):
         for item in list(coll):
             coll.remove(item)
+    bpy.context.scene.render.fps = FPS     # before importing: the glTF's animations are in seconds
     try:
         bpy.ops.import_scene.gltf(filepath=job["gltf"], import_pack_images=False)
     except TypeError:                      # Blender < 3.6 has no such option and doesn't pack
@@ -268,6 +337,9 @@ def make_blend(job):
                     _animate_material(mat, node, anims, load_sheet)
                     periods += [len(a["seq"]) * a["duration"] for a in anims if a["looping"]]
     _actions(bpy, [o for o in bpy.data.objects if o.type == "MESH"], job["anims"], job.get("groups", ()))
+    _event_meshes(bpy, job["gltf"])
+    if job.get("mesh_frames"):
+        periods.append(job["mesh_frames"])     # the meshes' looping animation
     scene = bpy.context.scene
     scene.render.fps = FPS
     scene.frame_start = 1
