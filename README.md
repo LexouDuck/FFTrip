@@ -58,6 +58,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--no-anim-meshes` | leave out the animated mesh parts |
 | `--keep-hidden` | keep the polygons the game never draws (see below) |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
+| `--gltf-texture-animations` | put the texture animations in the `.gltf` (see below) |
 | `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
 | `--blend` | also write a `.blend` per model, with the looping texture animations set up |
 | `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
@@ -67,9 +68,10 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 
 ### Texture animations and `.blend` files
 
-glTF, COLLADA and OBJ have no way to describe a texture that changes over time (glTF only
-has extensions for moving UVs around, which is not what the game does), so in those formats
-the textures show the first frame and the frames are given as separate PNGs. Each frame PNG
+glTF, COLLADA and OBJ have no way to describe a texture that changes over time (except
+with glTF extensions few programs play, which `--gltf-texture-animations` uses: see
+below), so in those formats the textures show the first frame and the frames are given as
+separate PNGs. Each frame PNG
 only holds the rectangle of the texture that the animation changes (a few dozen pixels
 across, typically), and only distinct frames are written. The `.gltf` lists, in
 `asset.extras.texture_animations`, where each frame goes (`texel_rect`, in pixels of the
@@ -104,10 +106,36 @@ the `.blend`). The animated meshes move by the keys on their `animated_mesh_N_mo
 `animated_mesh_N_turn` empties (the mesh objects themselves don't move: they're
 children of those).
 
+### Texture animations in the glTF (`--gltf-texture-animations`)
+
+With `--gltf-texture-animations`, the `.gltf` plays the texture animations too, through two
+glTF extensions: `KHR_texture_transform`, which lets a material shift where it samples its
+texture, and `KHR_animation_pointer`, which lets an animation change that shift over time.
+Few programs play them: the [Babylon.js sandbox](https://sandbox.babylonjs.com/) does
+(pick the animation in its menu), and Blender's glTF importer brings them in as animated
+Mapping nodes in the materials. Programs that don't know the extensions show the model as it
+looks without the option. OBJ and COLLADA are the same either way.
+
+Since glTF can't change a texture's pixels, each part of the texture that animations change
+gets a material of its own, with a sheet image of every look that part takes on
+(`_tex_anim00_sheet.png`, `_tex_anim01_05_sheet.png` for a part that animations 01 and 05
+both change; the first look, top left, is the one in the main texture). The polygons are
+cut along the edges of those parts (in texture space, so nothing moves) and the pieces
+inside use the sheet; the animations step the material from look to look, at the frame
+times the game uses. When several animations change the same part, the sheet has every
+combination of their frames that occurs.
+
+The animations are those of the `.blend`'s timeline (see above), each one complete by
+itself: `looping animations` (everything that loops: one whole cycle of it, up to a
+minute), then one per event (`texture animations 01, 02, 03, 04 (trigger)`, `mesh
+animations, state 1 (event)`…), each with the looping ones still going and ending with a
+2-second pause on its last frame.
+
 fftrip makes the `.blend` files by running Blender in the background on the `.gltf` (if
 `fftrip.py` itself runs inside Blender's Python, or one where the `bpy` module is installed,
 it does it directly). The `.blend` references the PNGs next to it unless `--blend-pack`.
-With `--no-gltf`, the `.gltf` is only written for Blender to read and deleted afterwards.
+With `--no-gltf`, the `.gltf` is only written for Blender to read and deleted afterwards
+(likewise a plain one, `_blend_source.gltf`, with `--gltf-texture-animations`).
 
 ## Output layout
 
@@ -240,6 +268,7 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `fftrip.py` | command line, input handling, model building, textures |
 | `fftmap.py` | GNS / mesh / texture parsing, map states |
 | `meshanim.py` | playing the animated meshes' animations |
+| `gltfanim.py` | texture animations in the glTF (`--gltf-texture-animations`) |
 | `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
 | `textures.py` | texture layout, colouring and texture animations (cropped frames) |
 | `blend.py` | `.blend` writer: runs inside Blender, imports the `.gltf`, animates the textures |

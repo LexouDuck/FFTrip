@@ -15,6 +15,7 @@ room arrangements, weather) that look different are written next to it with a su
 import argparse
 import csv
 import hashlib
+import math
 import os
 import re
 import sys
@@ -24,6 +25,7 @@ import numpy as np
 
 import export
 import fftmap
+import gltfanim
 import meshanim
 import textures
 from fftmap import state_label, state_name
@@ -488,12 +490,17 @@ def trigger_groups(anims):
     return groups
 
 
-def blend_job(folder, name, lay, anims, args, model):
-    """What blend.py needs to make <name>.blend: the glTF and the texture animations."""
+def playable(anims):
+    """The texture animations that show something, with `seq` (see _steps)."""
+    return [dict(a, seq=_steps(a)) for a in anims
+            if a["duration"] and not (a["looping"] and len(a["frames"]) < 2) and a["playback"] != "disabled"]
+
+
+def blend_job(folder, name, lay, anims, args, model, gltf=None):
+    """What blend.py needs to make <name>.blend: the glTF (`gltf` if given, to delete
+    afterwards) and the animations."""
     out = []
-    for a in anims:
-        if not a["duration"] or (a["looping"] and len(a["frames"]) < 2) or a["playback"] == "disabled":
-            continue
+    for a in playable(anims):
         img = lay.images[a["image"]]
         files = textures.frame_files(name, lay, a)
         targets = [dict(rect=[u0 / 256, v0 / img.height, u1 / 256, v1 / img.height],
@@ -501,12 +508,12 @@ def blend_job(folder, name, lay, anims, args, model):
         out.append(dict(texture=f"{name}{img.suffix}.png", anim=a["anim"], kind=a["kind"],
                         prop=f"fftrip{img.suffix}_anim{a['anim']:02d}", playback=a["playback"],
                         looping=a["looping"], targets=targets, seq=_steps(a), duration=a["duration"]))
-    gltf = os.path.abspath(os.path.join(folder, f"{name}.gltf"))
+    blend = os.path.abspath(os.path.join(folder, f"{name}.blend"))
     included = {a["anim"] for a in out}
     groups = [g for g in trigger_groups(anims) if set(g) <= included]
     segments, mesh_keys = blend_timeline(model, out, groups)
-    return dict(gltf=gltf, blend=gltf[:-5] + ".blend", pack=args.blend_pack,
-                temp_gltf=args.no_gltf, anims=out, segments=segments, mesh_keys=mesh_keys)
+    return dict(gltf=os.path.abspath(gltf or blend[:-6] + ".gltf"), blend=blend, pack=args.blend_pack,
+                temp_gltf=bool(args.no_gltf or gltf), anims=out, segments=segments, mesh_keys=mesh_keys)
 
 
 FIRST_SEGMENT = 600          # frames of looping animations before the first event
@@ -520,6 +527,74 @@ def _wrap(values, loops, frames, n):
     return values[idx]
 
 
+def _events(model, tex, groups):
+    """What plays on events: each group of event texture animations, each one not in a
+    group, and each mesh animation state, as dict(name, tex=[animation numbers], mesh=state,
+    length), the length including a pause on the last frame."""
+    out = []
+    events = {}
+    for a in tex:
+        if not a["looping"]:
+            events.setdefault(a["anim"], []).append(a)
+    grouped = {i for g in groups for i in g}
+    for ids in [list(g) for g in groups] + [[i] for i in sorted(events) if i not in grouped]:
+        evs = [e for i in ids for e in events.get(i, [])]
+        if evs:
+            label = (f"texture animation {ids[0]:02d}" if len(ids) == 1 else
+                     "texture animations " + ", ".join(f"{i:02d}" for i in ids))
+            out.append(dict(name=f"{label} ({evs[0]['playback']})", tex=ids, mesh=None,
+                            length=max(len(e["seq"]) * e["duration"] for e in evs) + HOLD))
+    for a in model.animations:
+        if a["state"] > 0:
+            out.append(dict(name=f"mesh state {a['state']} (event)", tex=[], mesh=a["state"],
+                            length=a["frames"] + HOLD))
+    return out
+
+
+def gltf_clips(model, tex, groups):
+    """The glTF's animations with --gltf-texture-animations (for gltfanim.split_model): the
+    looping animations (one whole cycle of them all, if not too long), then each event, as
+    in the .blend's timeline, each with the looping animations still going."""
+    loop0 = next((a for a in model.animations if a["state"] == 0), None)
+    periods = [len(a["seq"]) * a["duration"] for a in tex if a["looping"]]
+    if loop0 is not None and loop0["loops"]:
+        periods.append(loop0["frames"])
+    n = 1
+    for p in periods:
+        n = n * p // math.gcd(n, p)
+    if periods:
+        length = n if n <= meshanim.MAX_FRAMES else min(max(periods), meshanim.MAX_FRAMES)
+    else:
+        length = loop0["frames"] if loop0 is not None else 0
+
+    def looping(n):
+        ch = {}
+        if loop0 is not None:
+            ch = {part: {k: _wrap(v[k], loop0["loops"], loop0["frames"], n) for k in ("rot", "pos", "scale")}
+                  for part, v in loop0["channels"].items()}
+        return ch, {a["anim"]: gltfanim.states(a, n) for a in tex if a["looping"]}
+
+    clips = []
+    if length:
+        ch, st = looping(length)
+        name = "looping animations" if any(a["looping"] for a in tex) else loop0["name"]
+        clips.append(dict(name=name, frames=length, channels=ch, tex=st))
+    by_id = {a["anim"]: a for a in tex}
+    for ev in _events(model, tex, groups):
+        n = ev["length"]
+        ch, st = looping(n)
+        for i in ev["tex"]:
+            st[i] = gltfanim.states(by_id[i], n, 0)
+        name = ev["name"]
+        if ev["mesh"] is not None:
+            a = next(x for x in model.animations if x["state"] == ev["mesh"])
+            name = a["name"]
+            for part in a["own"]:
+                ch[part] = {k: _wrap(a["channels"][part][k], False, a["frames"], n) for k in ("rot", "pos", "scale")}
+        clips.append(dict(name=name, frames=n, channels=ch, tex=st))
+    return clips
+
+
 def blend_timeline(model, tex, groups):
     """The .blend's single timeline: the looping animations from frame 0, then each event
     (a group of event texture animations, or one that isn't in a group, or a mesh animation
@@ -531,22 +606,7 @@ def blend_timeline(model, tex, groups):
     if loop0 is not None and loop0["loops"]:
         lengths.append(loop0["frames"])
     segments = [dict(name="looping animations", length=min(max(lengths + [HOLD]), FIRST_SEGMENT), tex=[], mesh=None)]
-    events = {}
-    for a in tex:
-        if not a["looping"]:
-            events.setdefault(a["anim"], []).append(a)
-    grouped = {i for g in groups for i in g}
-    for ids in [list(g) for g in groups] + [[i] for i in sorted(events) if i not in grouped]:
-        evs = [e for i in ids for e in events.get(i, [])]
-        if evs:
-            label = (f"texture animation {ids[0]:02d}" if len(ids) == 1 else
-                     "texture animations " + ", ".join(f"{i:02d}" for i in ids))
-            segments.append(dict(name=f"{label} ({evs[0]['playback']})", tex=ids, mesh=None,
-                                 length=max(len(e["seq"]) * e["duration"] for e in evs) + HOLD))
-    for a in model.animations:
-        if a["state"] > 0:
-            segments.append(dict(name=f"mesh state {a['state']} (event)", tex=[], mesh=a["state"],
-                                 length=a["frames"] + HOLD))
+    segments += _events(model, tex, groups)
     start = 0
     for seg in segments:
         seg["start"] = start
@@ -678,7 +738,7 @@ def rip_map(source, gns_name, names, args, manifest):
             print(f"  {name}: no polygons, skipped")
             continue
         model, lay, used, stats = built
-        base, anims = textures.render(ts, lay, not args.no_tex_anim or args.blend)
+        base, anims = textures.render(ts, lay, not args.no_tex_anim or args.blend or args.gltf_texture_animations)
         for k, mat in model.materials.items():
             if k != "black":
                 mat["texture"] = base[k[1]]
@@ -710,12 +770,25 @@ def rip_map(source, gns_name, names, args, manifest):
         for f, crop in frames:
             export.save_png(os.path.join(folder, f), crop)
         row["texanim_frames"] = len(frames)
-        if not args.no_gltf or args.blend:
+        plain = None                     # the glTF to make the .blend from
+        if not args.no_gltf and args.gltf_texture_animations:
+            tex = playable(anims)
+            included = {a["anim"] for a in tex}
+            clips = gltf_clips(model, tex, [g for g in trigger_groups(anims) if set(g) <= included])
+            sheet = lambda image, ids, part: (f"{name}{lay.images[image].suffix}_anim" + "_".join(f"{i:02d}" for i in ids)
+                                              + ("" if part is None else f"_part{part}") + "_sheet.png")
+            split = gltfanim.split_model(model, base, tex, clips, sheet)
+            export.write_textures(folder, split)
+            export.write_gltf(folder, split)
+            if args.blend:
+                plain = os.path.join(folder, f"{name}_blend_source.gltf")
+                export.write_gltf(folder, model, plain)
+        elif not args.no_gltf or args.blend:
             export.write_gltf(folder, model)
         if args.preview and written == 0:
             export.write_glb(os.path.join(folder, "preview.glb"), model)
         if args.blend:
-            args.blend_jobs.append(blend_job(folder, name, lay, anims, args, model))
+            args.blend_jobs.append(blend_job(folder, name, lay, anims, args, model, plain))
         if not args.no_dae:
             export.write_dae(folder, model)
         if not args.no_obj:
@@ -759,6 +832,10 @@ def main():
     ap.add_argument("--keep-hidden", action="store_true",
                     help="keep the polygons the game never draws (hidden from every camera angle)")
     ap.add_argument("--no-tex-anim", action="store_true", help="don't write texture-animation frame PNGs")
+    ap.add_argument("--gltf-texture-animations", action="store_true",
+                    help="put the texture animations in the .gltf, with the KHR_texture_transform and "
+                         "KHR_animation_pointer extensions (few programs play them; the others show "
+                         "the model as without this)")
     ap.add_argument("--no-gltf", action="store_true")
     ap.add_argument("--no-dae", action="store_true")
     ap.add_argument("--no-obj", action="store_true")

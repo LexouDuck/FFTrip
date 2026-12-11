@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape
 import numpy as np
 from PIL import Image
 
+import gltfanim
 import meshanim
 
 UNLIT = "KHR_materials_unlit"
@@ -173,6 +174,9 @@ def _gltf(model, embed_textures):
                 textures.append(dict(sampler=0, source=len(images) - 1))
                 img_of_file[m["file"]] = len(textures) - 1
             mat["pbrMetallicRoughness"]["baseColorTexture"] = dict(index=img_of_file[m["file"]])
+            if m.get("slots"):           # a sheet of looks, which animations scroll through
+                mat["pbrMetallicRoughness"]["baseColorTexture"]["extensions"] = {
+                    gltfanim.TEX_TRANSFORM: dict(offset=[0.0, 0.0])}
             mat.update(alphaMode="MASK", alphaCutoff=0.5)
         else:
             mat["pbrMetallicRoughness"]["baseColorFactor"] = [float(c) for c in m["colour"]] + [1.0]
@@ -233,6 +237,18 @@ def _gltf(model, embed_textures):
                                                          "VEC4" if path == "rotation" else "VEC3"),
                                      interpolation="LINEAR"))
                 channels.append(dict(sampler=len(samplers) - 1, target=dict(node=node, path=path)))
+        for k, (frames, offsets) in sorted(anim.get("tex", {}).items(), key=lambda x: mat_index[x[0]]):
+            times = np.asarray(frames, np.float64)
+            if times[-1] < anim["frames"]:   # last key at the end, so the animation lasts as long
+                times = np.append(times, anim["frames"])
+                offsets = np.concatenate([offsets, offsets[-1:]])
+            times = times / 60.0
+            samplers.append(dict(input=buf.accessor(times.astype(np.float32), 5126, "SCALAR", None, True),
+                                 output=buf.accessor(offsets.astype(np.float32), 5126, "VEC2"),
+                                 interpolation="STEP"))
+            pointer = f"/materials/{mat_index[k]}/pbrMetallicRoughness/baseColorTexture/extensions/{gltfanim.TEX_TRANSFORM}/offset"
+            channels.append(dict(sampler=len(samplers) - 1,
+                                 target=dict(path="pointer", extensions={gltfanim.ANIM_POINTER: dict(pointer=pointer)})))
         if channels:
             animations.append(dict(name=anim["name"], channels=channels, samplers=samplers))
     while len(buf.data) % 4:
@@ -243,6 +259,10 @@ def _gltf(model, embed_textures):
                 buffers=[dict(byteLength=len(buf.data))], extensionsUsed=[UNLIT])
     if animations:
         gltf["animations"] = animations
+    if any(m.get("slots") for m in model.materials.values()):
+        gltf["extensionsUsed"].append(gltfanim.TEX_TRANSFORM)
+        if any(a.get("tex") for a in model.animations):
+            gltf["extensionsUsed"].append(gltfanim.ANIM_POINTER)
     if images:
         gltf.update(images=images, textures=textures,
                     samplers=[dict(magFilter=9728, minFilter=9728, wrapS=33071, wrapT=33071)])
@@ -258,14 +278,15 @@ def _depth(model, part):
     return d
 
 
-def write_gltf(folder, model):
-    """<name>.gltf + <name>.bin, referencing the textures as the PNGs next to them (The Models
-    Resource wants them as separate files)."""
+def write_gltf(folder, model, path=None):
+    """<name>.gltf + <name>.bin (or path and its .bin), referencing the textures as the PNGs
+    next to them (The Models Resource wants them as separate files)."""
     gltf, data = _gltf(model, False)
-    gltf["buffers"][0]["uri"] = f"{model.name}.bin"
-    with open(os.path.join(folder, f"{model.name}.gltf"), "w", encoding="utf-8", newline="\n") as f:
+    path = path or os.path.join(folder, f"{model.name}.gltf")
+    gltf["buffers"][0]["uri"] = os.path.basename(path)[:-5] + ".bin"
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(gltf, f, indent=1)
-    with open(os.path.join(folder, f"{model.name}.bin"), "wb") as f:
+    with open(path[:-5] + ".bin", "wb") as f:
         f.write(data)
 
 
