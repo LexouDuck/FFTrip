@@ -338,10 +338,11 @@ def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=te
     parts = []
     if st.primary is not None:
         parts.append(("map", PolyGroups(st.primary, None, double_sided, None if keep_hidden else st.hidden)))
-    if anim_meshes:
-        for i, polys in sorted(st.anim_meshes.items()):
-            if polys.n_polys:
-                parts.append((f"animated_mesh_{i}", PolyGroups(polys, None, double_sided)))
+    meshes = [i for i, polys in sorted(st.anim_meshes.items()) if polys.n_polys] if anim_meshes else []
+    rig, animations = mesh_animations(st, meshes, scale)
+    for i in meshes:
+        if f"animated_mesh_{i}" in rig:
+            parts.append((f"animated_mesh_{i}", PolyGroups(st.anim_meshes[i], None, double_sided)))
     if not parts:
         return None
     keys = np.concatenate([g.tex_key for _, g in parts])
@@ -368,7 +369,6 @@ def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=te
                              for k in sorted(prims, key=lambda k: materials[k]["name"])]))
     stats = dict(normals_turned=f"{n_turned} of {n_tex} textured triangles")
     used = sorted({int(p) for p in keys[:, 0]})
-    rig, animations = mesh_animations(st, [int(o[14:]) for o, _ in parts if o.startswith("animated_mesh_")], scale)
     return export.Ripped(name, materials, objs, rig=rig, animations=animations), lay, used, stats
 
 
@@ -407,6 +407,33 @@ def mesh_animations(st, meshes, scale):
                                                loop["frames"], a["frames"]) for k in ("rot", "pos", "scale")}
         out.append(dict(name=name, state=a["state"], frames=a["frames"], loops=a["loops"],
                         channels=channels, own=own))
+    return _drop_unseen(rig, out)
+
+
+def _drop_unseen(rig, anims):
+    """Leaves out the animated meshes that are never seen: scaled to nothing in their rest pose
+    and all through every animation (as some map states hide them, e.g. MAP047 at night), or
+    children of such meshes."""
+    def flat(v):
+        return np.any(np.isclose(np.asarray(v), 0), axis=-1)
+    unseen = {p for p, r in rig.items()
+              if flat(r["scale"]) and all(flat(a["channels"][p]["scale"]).all()
+                                          for a in anims if p in a["channels"])}
+    grew = True
+    while grew:
+        grew = False
+        for p, r in rig.items():
+            if p not in unseen and r["parent"] in unseen:
+                unseen.add(p)
+                grew = True
+    if not unseen:
+        return rig, anims
+    rig = {p: r for p, r in rig.items() if p not in unseen}
+    out = []
+    for a in anims:
+        channels = {p: c for p, c in a["channels"].items() if p not in unseen}
+        if channels:
+            out.append(dict(a, channels=channels, own=a["own"] - unseen))
     return rig, out
 
 

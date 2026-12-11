@@ -200,7 +200,9 @@ Per map, from the mesh files:
   glTF import, the animations are on the `animated_mesh_N_move` and `_turn` empties, not
   on the mesh objects: select one of those empties to find them in the Action Editor (the
   active one plays; the others are muted NLA tracks). OBJ and COLLADA have the meshes
-  where the game first puts them, without animation;
+  where the game first puts them, without animation. Some map states hide animated meshes
+  by scaling them to nothing and moving them out of sight (MAP047 at night, or in rain):
+  meshes that stay hidden through every animation are left out;
 * the texture (256×1024, 4 bits per pixel, four 256×256 pages stacked), which each polygon
   colours with one of 16 palettes. Since almost every texel is only ever used with one
   palette (98% of them), fftrip makes a single texture per map, like a tilemap with a
