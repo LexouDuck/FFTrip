@@ -19,8 +19,8 @@ palettes, background gradient colours, which disc files it came from).
 None of these formats contain their textures: they reference the PNG files beside them,
 since The Models Resource wants textures as separate files. Keep the PNGs next to the
 models when moving them. The one exception is `preview.glb` (with `--preview`): the map
-as it loads (default state), in a single binary glTF file with its texture inside, to use
-as the model's online preview on The Models Resource.
+as it loads (default state), as a still model (no animations) in a single binary glTF
+file with its texture inside, to use as the model's online preview on The Models Resource.
 
 No GUI needed: plain Python 3.9+ with `numpy` and `Pillow`. The optional `.blend` output
 also needs Blender 3.4 or newer (tested with 4.5 and 5.0).

@@ -270,8 +270,10 @@ def write_gltf(folder, model):
 
 
 def write_glb(path, model):
-    """One self-contained binary glTF file, textures included (for previews)."""
-    gltf, data = _gltf(model, True)
+    """One self-contained binary glTF file, textures included, as a still model in its rest
+    pose (for previews)."""
+    still = Ripped(model.name, model.materials, model.objects, model.extras, model.rig)
+    gltf, data = _gltf(still, True)
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * (-len(js) % 4)
     data += b"\0" * (-len(data) % 4)
