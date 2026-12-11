@@ -5,7 +5,7 @@ ready-to-upload folders, one per map, each containing
 
 | file | contents |
 |---|---|
-| `<name>.gltf` + `<name>.bin` | glTF 2.0: node `map` (the map) + `animated_mesh_N` (the map's moving parts, with their animations), unlit materials |
+| `<name>.gltf` + `<name>.bin` | glTF 2.0: node `map` (the map), `map_view_blockers` (what the game hides from camera views it'd block, see below) + `animated_mesh_N` (the map's moving parts, with their animations), unlit materials |
 | `<name>.dae` | COLLADA 1.4.1, same content |
 | `<name>.obj` / `.mtl` | Wavefront OBJ, one object per part |
 | `<name>_tex.png` | the map's texture, each tile in its own palette (shared by all three formats; see below) |
@@ -57,6 +57,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--double-sided` | make every polygon double-sided (leaving out the back-side twins, see below) |
 | `--no-anim-meshes` | leave out the animated mesh parts |
 | `--keep-hidden` | keep the polygons the game never draws (see below) |
+| `--no-view-blockers` | keep the polygons the game hides from camera views they'd block in `map`, instead of in `map_view_blockers` (see below) |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
 | `--gltf-texture-animations` | put the texture animations in the `.gltf` (see below) |
 | `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
@@ -222,10 +223,23 @@ Per map, from the mesh files:
 
 Not exported: terrain data (the gameplay tiles: heights, surface types), lighting (three
 directional lights + ambient, which the game applies per vertex; the materials are unlit
-and the normals are kept), the background gradient (its colours are in the manifest), and
-which polygons the game hides from which camera angle (walls in front of the camera and
-such). Polygons it hides from every angle, and so never draws, are left out: 278 polygons
-in 28 maps, such as two trees in MAP087 (`--keep-hidden` keeps them).
+and the normals are kept), and the background gradient (its colours are in the manifest).
+
+### Polygons hidden from some camera angles
+
+Each polygon of the map says from which camera angles the game doesn't draw it. Polygons
+it hides from every angle, and so never draws, are left out: 278 polygons in 28 maps, such
+as two trees in MAP087 (`--keep-hidden` keeps them).
+
+From the four views the camera rests at, the game hides the walls, roofs and lids that
+would stand between the camera and what it's meant to show: the near walls of a room, the
+lids over MAP033's four rooms (each view opens one of them). Those go in an object of their
+own, `map_view_blockers`, next to `map` (24 maps): hide it to see into every room at once.
+A polygon goes there if the game hides it from a view and, drawn, it would cover
+something the game shows from there (checked by drawing each view from the camera's low
+and high angles); polygons hidden only because they couldn't be seen from there anyway
+(the floor of a closed-off room) stay in `map`. `--no-view-blockers` keeps everything in
+`map`.
 
 ### Conventions
 
@@ -271,6 +285,7 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `fftrip.py` | command line, input handling, model building, textures |
 | `fftmap.py` | GNS / mesh / texture parsing, map states |
 | `meshanim.py` | playing the animated meshes' animations |
+| `views.py` | which polygons block the camera views (`map_view_blockers`) |
 | `gltfanim.py` | texture animations in the glTF (`--gltf-texture-animations`) |
 | `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
 | `textures.py` | texture layout, colouring and texture animations (cropped frames) |

@@ -306,11 +306,12 @@ class MapState:
             return None
 
         self.primary = pick("primary")
-        self.hidden = None
+        self.hidden = self.render_props = None
         for mf in mesh_files + initial_files:
             if mf.primary is not None:
                 if mf.render_props is not None:
                     self.hidden = hidden_polygons(mf.render_props, mf.primary.counts)
+                    self.render_props = mf.render_props
                 break
         self.palettes = pick("palettes")
         self.pal_anim_frames = pick("pal_anim_frames")

@@ -28,6 +28,7 @@ import fftmap
 import gltfanim
 import meshanim
 import textures
+import views
 from fftmap import state_label, state_name
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -226,17 +227,28 @@ class PolyGroups:
     """All triangles of one mesh part in view space (-x, -y, z), in the game's corner order.
     With drop_twins, polygons that are the back side of an earlier one are left out."""
 
-    def __init__(self, polys, xform, drop_twins=False, hidden=None):
+    def __init__(self, polys, xform, drop_twins=False, hidden=None, select=None):
+        """hidden: polygons to leave out (dict tt, tq, ut, uq of bool arrays); select: of the
+        others, those to keep (after twins are found, so that a polygon's back side counts
+        as one even when it's in another group)."""
         tex_pos, tex_nrm, tex_uv, tex_pal, tex_key, tex_flat = [], [], [], [], [], []
         black_pos = []
         tex_sets = [(polys.tt_pos, polys.tt_nrm, polys.tt_uv, polys.tt_pal, polys.tt_page),
                     (polys.tq_pos, polys.tq_nrm, polys.tq_uv, polys.tq_pal, polys.tq_page)]
         black_sets = [polys.ut_pos, polys.uq_pos]
+        kinds = ("tt", "tq", "ut", "uq")
+        index = [np.arange(len(s[0])) for s in tex_sets] + [np.arange(len(a)) for a in black_sets]
         if hidden is not None:              # leave out the polygons the game never draws
             tex_sets = [tuple(a[~hidden[k]] for a in s) for s, k in zip(tex_sets, ("tt", "tq"))]
             black_sets = [a[~hidden[k]] for a, k in zip(black_sets, ("ut", "uq"))]
+            index = [i[~hidden[k]] for i, k in zip(index, kinds)]
         if drop_twins:
             keep = [~t for t in _twins([s[0] for s in tex_sets] + black_sets)]
+            tex_sets = [tuple(a[k] for a in s) for s, k in zip(tex_sets, keep[:2])]
+            black_sets = [a[k] for a, k in zip(black_sets, keep[2:])]
+            index = [i[k] for i, k in zip(index, keep)]
+        if select is not None:
+            keep = [select[k][i] for i, k in zip(index, kinds)]
             tex_sets = [tuple(a[k] for a in s) for s, k in zip(tex_sets, keep[:2])]
             black_sets = [a[k] for a, k in zip(black_sets, keep[2:])]
         for pos, nrm, uv, pal, page in tex_sets:
@@ -333,11 +345,25 @@ def build_part(g, scale, lay):
 # --------------------------------------------------------------------------- one map state -> model
 
 def build_model(st, name, scale, double_sided=False, anim_meshes=True, layout=textures.palette_layout,
-                keep_hidden=False):
-    """(model, layout, palettes used, stats); the materials' textures are filled in later."""
+                keep_hidden=False, split_blockers=True):
+    """(model, layout, palettes used, stats); the materials' textures are filled in later.
+    With split_blockers, the polygons the game hides from camera views they'd block are in a
+    part of their own, `map_view_blockers`."""
     parts = []
     if st.primary is not None:
-        parts.append(("map", PolyGroups(st.primary, None, double_sided, None if keep_hidden else st.hidden)))
+        hidden = None if keep_hidden else st.hidden
+        blockers = None
+        if split_blockers and st.render_props is not None:
+            blockers = views.blockers(st.primary, st.render_props, st.primary.counts)
+            if not any(b.any() for b in blockers.values()):
+                blockers = None
+        if blockers is None:
+            parts.append(("map", PolyGroups(st.primary, None, double_sided, hidden)))
+        else:
+            rest = {k: ~b for k, b in blockers.items()}
+            for oname, select in (("map", rest), ("map_view_blockers", blockers)):
+                if any(v.any() for v in select.values()):
+                    parts.append((oname, PolyGroups(st.primary, None, double_sided, hidden, select)))
     meshes = [i for i, polys in sorted(st.anim_meshes.items()) if polys.n_polys] if anim_meshes else []
     rig, animations = mesh_animations(st, meshes, scale)
     for i in meshes:
@@ -760,7 +786,7 @@ def rip_map(source, gns_name, names, args, manifest):
         ts = textures.TexState(st)
         built = build_model(st, name, args.scale, args.double_sided, not args.no_anim_meshes,
                             textures.palette_layout if args.palette_textures else textures.composite_layout,
-                            args.keep_hidden)
+                            args.keep_hidden, not args.no_view_blockers)
         if built is None:
             print(f"  {name}: no polygons, skipped")
             continue
@@ -777,7 +803,7 @@ def rip_map(source, gns_name, names, args, manifest):
                         if r.filename and (r.state == state or r.state == m.default_state)})
         row = dict(folder=rel.replace(os.sep, "/"), file=name, map=f"{num:03d}", name=title, state=state_label(state),
                    textured_tris=counts[0], textured_quads=counts[1], untextured_tris=counts[2],
-                   untextured_quads=counts[3], animated_meshes=len([o for o, _ in model.objects if o != "map"]),
+                   untextured_quads=counts[3], animated_meshes=len([o for o, _ in model.objects if o.startswith("animated_mesh_")]),
                    palettes=" ".join(f"{p:02d}" for p in used), texanim_frames=0,
                    background_top="", background_bottom="", source_files=" ".join(files), note="")
         if st.background:
@@ -856,6 +882,9 @@ def main():
                     help="make every polygon double-sided (and leave out the back-side twins the game "
                          "uses for that); by default they're single-sided, as in the game")
     ap.add_argument("--no-anim-meshes", action="store_true", help="leave out the animated mesh parts")
+    ap.add_argument("--no-view-blockers", action="store_true",
+                    help="keep the polygons the game hides from some camera views in the map object, "
+                         "instead of in map_view_blockers")
     ap.add_argument("--keep-hidden", action="store_true",
                     help="keep the polygons the game never draws (hidden from every camera angle)")
     ap.add_argument("--no-tex-anim", action="store_true", help="don't write texture-animation frame PNGs")
