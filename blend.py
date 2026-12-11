@@ -1,27 +1,32 @@
 """
-.blend output for fftrip: imports a ripped .gltf into Blender and adds the map's looping
-texture animations (water, waterfalls, torches, palette cycling) to its materials, then
-saves a .blend next to it. Runs inside Blender (3.4 or newer), either as the bpy module or as
+.blend output for fftrip: imports a ripped .gltf into Blender, adds the map's texture
+animations (water, waterfalls, torches, palette cycling, event ones) to its materials, puts
+them and the animated meshes' animations on one timeline, then saves a .blend next to it.
+Runs inside Blender (3.4 or newer), either as the bpy module or as
 
     blender -b --factory-startup --python blend.py -- jobs.json
 
 which fftrip.py does by itself with --blend. jobs.json is a list of
-    {gltf, blend, pack, temp_gltf, anims: [{texture, anim, prop, kind, playback, looping,
-                                            targets: [{rect, files}], seq, duration}]}
+    {gltf, blend, pack, temp_gltf,
+     anims: [{texture, anim, prop, kind, playback, looping, targets: [{rect, files}], seq, duration}],
+     segments: [{name, start, length, tex, mesh}],
+     mesh_keys: [{object, path, frames, values}]}
 where `texture` is the base PNG of the material(s) to animate, each target a rectangle
 (u0, v0, u1, v1) of it in glTF UV space with `files` the frame images to show there (crops
 of the texture), `seq` which frame each step shows (one loop, or the whole animation for
 one that plays on an event) and `duration` how long a step lasts, in 1/60 s (the scene runs
 at 60 fps, so one step = `duration` frames). `prop` names the mesh objects' custom property
-holding the frame to show, which the actions keyframe.
+holding the frame to show, which the action keyframes. `segments` are the stretches of the
+timeline (the first for the looping animations, then one per event, playing the texture
+animations listed in `tex` or the mesh animation state `mesh`), each marked by a timeline
+marker; `mesh_keys` the keys of the animated meshes' empties over the whole timeline, in
+Blender's axes.
 """
 import json
-import math
 import os
 import sys
 
 FPS = 60
-MAX_FRAMES = 3600        # scene length cap (1 minute)
 
 
 def _sock(sockets, ident):
@@ -139,139 +144,92 @@ def _animate_material(mat, base, anims, load_sheet):
         g.link(alpha, s)
 
 
-def _actions(bpy, objects, anims, groups=()):
-    """The animations' frame counters are custom properties of the mesh objects, keyframed in
-    actions: one with the looping animations, assigned to every mesh object, and one per
-    animation that plays on a scripted event (with the looping ones too), plus one per group
-    of event animations that likely play together, kept with a fake user for the Action
-    Editor. Returns the length of the looping action's loop."""
-    looping = [a for a in anims if a["looping"]]
-    events = {}
-    for a in anims:
-        if not a["looping"]:
-            events.setdefault(a["anim"], []).append(a)
-    for o in objects:
-        for a in anims:
-            o[a["prop"]] = 0.0 if a["looping"] else -1.0
-    if not objects or not anims:
-        return 0
-
-    def keys(obj, a, cyclic):
-        path = f'["{a["prop"]}"]'
-        seq = list(a["seq"]) + ([a["seq"][0]] if cyclic else [])
-        if not cyclic:
-            obj[a["prop"]] = -1.0
-            obj.keyframe_insert(path, frame=0)          # not playing before it starts
-        for k, v in enumerate(seq):
-            obj[a["prop"]] = float(v)
-            obj.keyframe_insert(path, frame=1 + k * a["duration"])
-        for fc in _fcurves(obj.animation_data.action):
-            if fc.data_path == path:
-                for kp in fc.keyframe_points:
-                    kp.interpolation = "CONSTANT"
-                if cyclic:
-                    fc.modifiers.new("CYCLES")
-
-    def make(name, items):
-        act = bpy.data.actions.new(name)
-        first = objects[0]
-        first.animation_data_create()
-        first.animation_data.action = act
-        for a, cyclic in items:
-            keys(first, a, cyclic)
-        act.use_fake_user = True
-        return act
-
-    acts = []
-    if looping:
-        acts.append(make("texture animations (looping)", [(a, True) for a in looping]))
-    for ids in groups:                     # event animations that play together
-        evs = [a for i in ids for a in events.get(i, [])]
-        if evs:
-            acts.append(make(f"texture animations {', '.join(f'{i:02d}' for i in ids)} ({evs[0]['playback']})",
-                             [(a, True) for a in looping] + [(a, a["playback"] == "trigger-loop") for a in evs]))
-    for i, evs in sorted(events.items()):
-        kind = evs[0]["playback"]
-        acts.append(make(f"texture animation {i:02d} ({kind})",
-                         [(a, True) for a in looping] + [(a, a["playback"] == "trigger-loop") for a in evs]))
-    default = acts[0] if looping else None
-    for o in objects:
-        o.animation_data_create()
-        o.animation_data.action = default
-        if default is not None and hasattr(o.animation_data, "action_slot") and default.slots:
-            o.animation_data.action_slot = default.slots[0]       # Blender 4.4+: share the slot
-    for o in objects:                                              # reset the properties' values
-        for a in anims:
-            o[a["prop"]] = 0.0 if a["looping"] else -1.0
-    return max([len(a["seq"]) * a["duration"] for a in looping] or [0])
+def _fcurve(act, obj, path, index):
+    """A new F-curve of `act` for obj, before and after Blender 4.4's layered actions."""
+    if hasattr(act, "fcurve_ensure_for_datablock"):
+        return act.fcurve_ensure_for_datablock(obj, path, index=index)
+    return act.fcurves.new(path, index=index)
 
 
-def _event_meshes(bpy, gltf_path):
-    """Put the animated meshes (their _move / _turn empties and the meshes under them) in an
-    "animated meshes" collection, playing the animation the game plays by itself (state 0)
-    or none, and give each event's animation (state N) a hidden collection of linked copies of
-    them playing it, so it can be watched by showing that collection instead."""
-    import json
-    with open(gltf_path, encoding="utf-8") as f:
-        nodes = json.load(f)["nodes"]
-    rest = {}
-    for n in nodes:                          # glTF's y-up -> Blender's z-up, as the importer does
-        t, r, sc = n.get("translation", [0, 0, 0]), n.get("rotation", [0, 0, 0, 1]), n.get("scale", [1, 1, 1])
-        rest[n.get("name")] = ((t[0], -t[2], t[1]), (r[3], r[0], -r[2], r[1]), (sc[0], sc[2], sc[1]))
-    moving = [o for o in bpy.data.objects if o.name.startswith("animated_mesh_") and o.name.endswith(("_move", "_turn"))]
-    if not moving:
-        return
-    events = sorted({a for a in bpy.data.actions if a.name.startswith("mesh animations, state")}, key=lambda a: a.name)
-    for o in moving:
-        ad = o.animation_data
-        if ad is None:
-            continue
-        for t in list(ad.nla_tracks):        # the importer's (muted) tracks of the other animations
-            ad.nla_tracks.remove(t)
-        if ad.action in events:              # not played until an event: back to the rest pose
-            ad.action = None
-            o.rotation_mode = "QUATERNION"
-            o.location, o.rotation_quaternion, o.scale = rest.get(o.name, o.matrix_basis.decompose())
-    roots = [o for o in moving if o.name.endswith("_move") and not (o.parent and o.parent.name.startswith("animated_mesh_"))]
+def _assign(obj, act):
+    obj.animation_data_create()
+    obj.animation_data.action = act
+    slots = getattr(act, "slots", None)
+    if slots and obj.animation_data.action_slot is None:
+        ident = "OB" + obj.name
+        obj.animation_data.action_slot = next((s for s in slots if s.identifier == ident), slots[0])
+
+
+def _key(fc, frames, values, interpolation):
+    fc.keyframe_points.add(len(frames))
+    co = [c for fv in zip(frames, values) for c in fv]
+    fc.keyframe_points.foreach_set("co", co)
+    for kp in fc.keyframe_points:
+        kp.interpolation = interpolation
+    fc.update()
+
+
+def _timeline(bpy, objects, anims, segments, mesh_keys):
+    """Everything on one timeline: the looping animations from frame 0, each event in its
+    own stretch after that (marked by a timeline marker), the looping ones still going.
+    The texture animations' frame counters are custom properties of the mesh objects
+    (fftrip_tex_animAA, -1 when not playing) keyed in one action they share; the animated
+    meshes' empties get their own keys. Returns the timeline's last frame."""
     scene = bpy.context.scene
-    main = bpy.data.collections.new("animated meshes")
-    scene.collection.children.link(main)
-
-    def subtree(o):
-        yield o
-        for c in o.children:
-            yield from subtree(c)
-    for r in roots:
-        for o in subtree(r):
-            for c in list(o.users_collection):
-                c.objects.unlink(o)
-            main.objects.link(o)
-    for act in events:
-        coll = bpy.data.collections.new(act.name)
-        scene.collection.children.link(coll)
-        slots = {s.identifier: s for s in getattr(act, "slots", [])}
-
-        def copy(o, parent):
-            c = o.copy()                     # shares the mesh, materials and texture actions
-            coll.objects.link(c)
-            c.parent = parent
-            c.matrix_parent_inverse = o.matrix_parent_inverse.copy()
-            if o in moving:
-                slot = slots.get("OB" + o.name)
-                if slot is not None or not slots:
-                    c.animation_data_create()
-                    c.animation_data.action = act
-                    if slot is not None:
-                        c.animation_data.action_slot = slot
-                elif c.animation_data:
-                    c.animation_data.action = None
-            for ch in o.children:
-                copy(ch, c)
-        for r in roots:
-            copy(r, r.parent)
-        lc = next(l for l in scene.view_layers[0].layer_collection.children if l.collection == coll)
-        lc.hide_viewport = True
-        coll.hide_render = True
+    total = sum(s["length"] for s in segments) if segments else 0
+    for o in objects:
+        for a in anims:
+            o[a["prop"]] = 0.0 if a["looping"] else -1.0
+    if objects and anims:
+        act = bpy.data.actions.new("texture animations")
+        first = objects[0]
+        _assign(first, act)
+        for a in anims:
+            path = f'["{a["prop"]}"]'
+            seq, d = list(a["seq"]), a["duration"]
+            if a["looping"]:
+                frames = [k * d for k in range(len(seq) + 1)]
+                values = seq + [seq[0]]
+            else:
+                frames, values = [0], [-1.0]
+                for seg in segments:
+                    if a["anim"] not in seg["tex"]:
+                        continue
+                    steps = len(seq) if a["playback"] != "trigger-loop" else max(1, (seg["length"] - 1) // d)
+                    for k in range(steps):
+                        frames.append(seg["start"] + k * d)
+                        values.append(seq[k % len(seq)])
+                    frames.append(seg["start"] + seg["length"])
+                    values.append(-1.0)
+            fc = _fcurve(act, first, path, 0)
+            _key(fc, frames, [float(v) for v in values], "CONSTANT")
+            if a["looping"]:
+                fc.modifiers.new("CYCLES")
+        for o in objects[1:]:
+            _assign(o, act)
+    for o in bpy.data.objects:                 # replace the glTF importer's animations
+        if o.animation_data and o.name.endswith(("_move", "_turn")):
+            for t in list(o.animation_data.nla_tracks):
+                o.animation_data.nla_tracks.remove(t)
+            o.animation_data.action = None
+    for k in mesh_keys:
+        obj = bpy.data.objects.get(k["object"])
+        if obj is None:
+            continue
+        if obj.animation_data is None or obj.animation_data.action is None:
+            _assign(obj, bpy.data.actions.new(f"{obj.name} animation"))
+        if k["path"] == "rotation_quaternion":
+            obj.rotation_mode = "QUATERNION"
+        act = obj.animation_data.action
+        for i in range(len(k["values"][0])):
+            _key(_fcurve(act, obj, k["path"], i), k["frames"], [v[i] for v in k["values"]], "LINEAR")
+    for a in list(bpy.data.actions):          # the glTF importer's, now unused
+        if a.users == 0:
+            bpy.data.actions.remove(a)
+    scene.timeline_markers.clear()
+    for seg in segments:
+        scene.timeline_markers.new(seg["name"], frame=seg["start"])
+    return total
 
 
 def _frame_view(bpy):
@@ -326,7 +284,6 @@ def make_blend(job):
     by_texture = {}
     for a in job["anims"]:
         by_texture.setdefault(a["texture"], []).append(a)
-    periods = []
     for mat in bpy.data.materials:
         if not mat.use_nodes:
             continue
@@ -335,19 +292,13 @@ def make_blend(job):
                 anims = by_texture.get(os.path.basename(node.image.filepath))
                 if anims:
                     _animate_material(mat, node, anims, load_sheet)
-                    periods += [len(a["seq"]) * a["duration"] for a in anims if a["looping"]]
-    _actions(bpy, [o for o in bpy.data.objects if o.type == "MESH"], job["anims"], job.get("groups", ()))
-    _event_meshes(bpy, job["gltf"])
-    if job.get("mesh_frames"):
-        periods.append(job["mesh_frames"])     # the meshes' looping animation
+    total = _timeline(bpy, [o for o in bpy.data.objects if o.type == "MESH"], job["anims"],
+                      job.get("segments", []), job.get("mesh_keys", []))
     scene = bpy.context.scene
     scene.render.fps = FPS
-    scene.frame_start = 1
-    if periods:
-        n = 1
-        for p in periods:
-            n = n * p // math.gcd(n, p) if p else n
-        scene.frame_end = n if n <= MAX_FRAMES else min(max(periods), MAX_FRAMES)
+    if total:
+        scene.frame_start, scene.frame_end = 0, total
+    scene.frame_set(0)
     _frame_view(bpy)
     for img in bpy.data.images:
         if img.source in ("FILE", "SEQUENCE") and img.filepath:

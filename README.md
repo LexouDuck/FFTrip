@@ -77,35 +77,32 @@ texture), in which order the game shows them (`sequence`: which distinct frame e
 of the animation shows, with `playback` saying whether it loops, ping-pongs or waits for an
 event) and for how long (`frame_duration_60ths`, per step).
 
-With `--blend`, fftrip also makes a `.blend` of each model, in which the looping animations
-play (press play in the timeline; the viewport opens in Material Preview). The scene runs at
-60 fps, the game's frame rate, so each frame lasts as long as in the game.
+With `--blend`, fftrip also makes a `.blend` of each model, in which all of its animations
+are on a single timeline: press play (the viewport opens in Material Preview). The scene
+runs at 60 fps, the game's frame rate, so each frame lasts as long as in the game.
 
-Animations that play on a scripted event (MAP001's gate opening, for instance) are there
-too, as actions of their own. To watch one: select the `map` object, open the Dope Sheet's
-**Action Editor**, and pick `texture animation AA (trigger)` in its action menu (the
-default action is `texture animations (looping)`); then play from frame 0. Each event's
-action also keeps the looping animations going. `trigger-reverse` animations play their
-frames backwards (a gate closing). Do the same on `animated_mesh_N` objects if the
-animation is on one of them; the scene's end frame may need raising for long ones.
+The timeline starts with the looping animations (water, torches, palette cycling, the
+windmill in MAP103…), for up to 10 seconds. Then come the animations that the game plays
+on a scripted event, one after the other, each followed by a 2-second pause on its last
+frame, while the looping ones keep going. Each starts at a named timeline marker:
+`texture animation 05 (trigger)`, `mesh state 1 (event)` (MAP055's airship masts
+falling)… To watch one, jump to its marker (or click near it in the timeline) and press
+play. `trigger-reverse` animations play their frames backwards (a gate closing).
 
 The game often changes several parts of the texture for one event: MAP001's gate opening
 is four animations (both sides of the gate, its shadow on the floor and on the wall).
 Event animations that look like they belong together (same playback, number of frames and
-timing, each changing a different part of the texture) also get a shared action, like
-`texture animations 01, 02, 03, 04 (trigger)`, which plays them all at once. That's a
-guess from the data: the game's event scripts say which ones it actually plays together.
+timing, each changing a different part of the texture) play together, under one marker
+like `texture animations 01, 02, 03, 04 (trigger)`. That's a guess from the data: the
+game's event scripts say which ones it actually plays together.
 
-Mesh animations (the windmill turning in MAP103, the gears in MAP073…) come in through the
-glTF and play by themselves. Those the game only plays on an event (the airships in MAP055,
-gates…) each get a hidden collection, `mesh animations, state N (event)`, holding linked
-copies of the animated meshes playing it: to watch one, hide the `animated meshes`
-collection and show that one (eye icons in the Outliner), then play from frame 0.
-
-How it works: each animation's current frame is a custom property of the mesh objects
-(`fftrip_tex_animAA`, -1 when it isn't playing), keyframed in those actions. In the
-material, an Attribute node reads it and shows that frame in the animation's rectangle of
-the texture, taken from a sheet image of all its frames (packed in the `.blend`).
+How it works: each texture animation's current frame is a custom property of the mesh
+objects (`fftrip_tex_animAA`, -1 when it isn't playing), keyframed in the action `texture
+animations`. In the material, an Attribute node reads it and shows that frame in the
+animation's rectangle of the texture, taken from a sheet image of all its frames (packed in
+the `.blend`). The animated meshes move by the keys on their `animated_mesh_N_move` and
+`animated_mesh_N_turn` empties (the mesh objects themselves don't move: they're
+children of those).
 
 fftrip makes the `.blend` files by running Blender in the background on the `.gltf` (if
 `fftrip.py` itself runs inside Blender's Python, or one where the `bpy` module is installed,
@@ -168,8 +165,13 @@ Per map, from the mesh files:
   `animated_mesh_N_turn` (rotation) holding the mesh, and `mesh animations` is what the
   game plays as the map loads, looping if it loops (sampled at 60 fps). The game can switch
   to other lists on events: those are the glTF's other animations, `mesh animations, state
-  N (event)`. OBJ and COLLADA have the meshes where the game first puts them, without
-  animation;
+  N (event)` (each one also keeps the meshes it doesn't move doing what they did, so
+  that it can be played by itself). In a glTF viewer, pick the animation to play (the
+  [Babylon.js sandbox](https://sandbox.babylonjs.com/) has a menu for it). In Blender's
+  glTF import, the animations are on the `animated_mesh_N_move` and `_turn` empties, not
+  on the mesh objects: select one of those empties to find them in the Action Editor (the
+  active one plays; the others are muted NLA tracks). OBJ and COLLADA have the meshes
+  where the game first puts them, without animation;
 * the texture (256×1024, 4 bits per pixel, four 256×256 pages stacked), which each polygon
   colours with one of 16 palettes. Since almost every texel is only ever used with one
   palette (98% of them), fftrip makes a single texture per map, like a tilemap with a

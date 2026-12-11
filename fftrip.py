@@ -387,13 +387,24 @@ def mesh_animations(st, meshes, scale):
         rig[f"animated_mesh_{n}"] = dict(rot=v["rot"], pos=v["pos"] * scale, scale=v["scale"],
                                          parent=f"animated_mesh_{links[n]}" if links[n] else None)
     out = []
+    loop = next((a for a in anims if a["state"] == 0 and a["moving"]), None)
     for a in anims:
         if not a["moving"]:
             continue
         name = "mesh animations" if a["state"] == 0 else f"mesh animations, state {a['state']} (event)"
+        channels = {f"animated_mesh_{n}": dict(rot=v["rot"], pos=v["pos"] * scale, scale=v["scale"])
+                    for n, v in a["meshes"].items()}
+        own = set(channels)
+        if a["state"] and loop is not None:
+            # the meshes the event leaves alone keep doing what they did, so that viewers
+            # playing one animation at a time still show them moving
+            for n, v in loop["meshes"].items():
+                part = f"animated_mesh_{n}"
+                if part not in channels:
+                    channels[part] = {k: _wrap(v[k] * (scale if k == "pos" else 1), loop["loops"],
+                                               loop["frames"], a["frames"]) for k in ("rot", "pos", "scale")}
         out.append(dict(name=name, state=a["state"], frames=a["frames"], loops=a["loops"],
-                        channels={f"animated_mesh_{n}": dict(rot=v["rot"], pos=v["pos"] * scale, scale=v["scale"])
-                                  for n, v in a["meshes"].items()}))
+                        channels=channels, own=own))
     return rig, out
 
 
@@ -477,7 +488,7 @@ def trigger_groups(anims):
     return groups
 
 
-def blend_job(folder, name, lay, anims, args):
+def blend_job(folder, name, lay, anims, args, model):
     """What blend.py needs to make <name>.blend: the glTF and the texture animations."""
     out = []
     for a in anims:
@@ -493,8 +504,84 @@ def blend_job(folder, name, lay, anims, args):
     gltf = os.path.abspath(os.path.join(folder, f"{name}.gltf"))
     included = {a["anim"] for a in out}
     groups = [g for g in trigger_groups(anims) if set(g) <= included]
+    segments, mesh_keys = blend_timeline(model, out, groups)
     return dict(gltf=gltf, blend=gltf[:-5] + ".blend", pack=args.blend_pack,
-                temp_gltf=args.no_gltf, anims=out, groups=groups)
+                temp_gltf=args.no_gltf, anims=out, segments=segments, mesh_keys=mesh_keys)
+
+
+FIRST_SEGMENT = 600          # frames of looping animations before the first event
+HOLD = 120                   # frames an event's last frame stays before the next one
+
+
+def _wrap(values, loops, frames, n):
+    """values (frames + 1, k) over n + 1 frames: looping, or holding the last one."""
+    idx = np.arange(n + 1)
+    idx = idx % frames if loops and frames > 0 else np.minimum(idx, frames)
+    return values[idx]
+
+
+def blend_timeline(model, tex, groups):
+    """The .blend's single timeline: the looping animations from frame 0, then each event
+    (a group of event texture animations, or one that isn't in a group, or a mesh animation
+    state) one after the other, the looping ones still going. Returns the segments
+    [dict(name, start, length, tex=[animation numbers], mesh=state)] and the keys of the
+    moving empties [dict(object, path, frames, values)], in Blender's axes (z up)."""
+    loop0 = next((a for a in model.animations if a["state"] == 0), None)
+    lengths = [len(a["seq"]) * a["duration"] for a in tex if a["looping"]]
+    if loop0 is not None and loop0["loops"]:
+        lengths.append(loop0["frames"])
+    segments = [dict(name="looping animations", length=min(max(lengths + [HOLD]), FIRST_SEGMENT), tex=[], mesh=None)]
+    events = {}
+    for a in tex:
+        if not a["looping"]:
+            events.setdefault(a["anim"], []).append(a)
+    grouped = {i for g in groups for i in g}
+    for ids in [list(g) for g in groups] + [[i] for i in sorted(events) if i not in grouped]:
+        evs = [e for i in ids for e in events.get(i, [])]
+        if evs:
+            label = (f"texture animation {ids[0]:02d}" if len(ids) == 1 else
+                     "texture animations " + ", ".join(f"{i:02d}" for i in ids))
+            segments.append(dict(name=f"{label} ({evs[0]['playback']})", tex=ids, mesh=None,
+                                 length=max(len(e["seq"]) * e["duration"] for e in evs) + HOLD))
+    for a in model.animations:
+        if a["state"] > 0:
+            segments.append(dict(name=f"mesh state {a['state']} (event)", tex=[], mesh=a["state"],
+                                 length=a["frames"] + HOLD))
+    start = 0
+    for seg in segments:
+        seg["start"] = start
+        start += seg["length"]
+    total = start
+    keys = []
+    for part, rest in model.rig.items():
+        vals = {}
+        for k in ("pos", "scale", "rot"):
+            if loop0 is not None and part in loop0["channels"]:
+                vals[k] = _wrap(loop0["channels"][part][k], loop0["loops"], loop0["frames"], total)
+            else:
+                vals[k] = np.repeat(np.asarray(rest[k], float)[None], total + 1, 0)
+        moved = False
+        for seg in segments:
+            if seg["mesh"] is None:
+                continue
+            a = next(x for x in model.animations if x["state"] == seg["mesh"])
+            if part in a["own"]:
+                s, n = seg["start"], seg["length"] - 1
+                for k in vals:
+                    vals[k][s:s + n + 1] = _wrap(a["channels"][part][k], False, a["frames"], n)
+                moved = True
+        if not moved and (loop0 is None or part not in loop0["channels"]):
+            continue
+        p, sc, q = vals["pos"], vals["scale"], meshanim.quaternions(vals["rot"])
+        # glTF's y-up -> Blender's z-up, as its glTF importer does
+        for obj, path, v in ((f"{part}_move", "location", np.stack([p[:, 0], -p[:, 2], p[:, 1]], 1)),
+                             (f"{part}_move", "scale", np.stack([sc[:, 0], sc[:, 2], sc[:, 1]], 1)),
+                             (f"{part}_turn", "rotation_quaternion", np.stack([q[:, 3], q[:, 0], -q[:, 2], q[:, 1]], 1))):
+            if np.ptp(v, axis=0).max() < 1e-7:
+                continue
+            idx = export._reduce(v)
+            keys.append(dict(object=obj, path=path, frames=idx.tolist(), values=np.round(v[idx], 7).tolist()))
+    return segments, keys
 
 
 def find_blender(given=None):
@@ -628,9 +715,7 @@ def rip_map(source, gns_name, names, args, manifest):
         if args.preview and written == 0:
             export.write_glb(os.path.join(folder, "preview.glb"), model)
         if args.blend:
-            job = blend_job(folder, name, lay, anims, args)
-            job["mesh_frames"] = next((a["frames"] for a in model.animations if a["state"] == 0 and a["loops"]), 0)
-            args.blend_jobs.append(job)
+            args.blend_jobs.append(blend_job(folder, name, lay, anims, args, model))
         if not args.no_dae:
             export.write_dae(folder, model)
         if not args.no_obj:
