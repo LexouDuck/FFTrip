@@ -49,6 +49,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | option | effect |
 |---|---|
 | `--only N,N,...` | only these map numbers (see `map_names.tsv`) |
+| `--paths FILE` | where to put each map (see below; `sorted_paths.txt` sorts them by chapter) |
 | `--states all\|default` | `all` (default): also write the other states of a map that look different (see below); `default`: only the state a map loads in |
 | `--scale S` | metres per game unit (default 1/28: one tile = 1 m) |
 | `--preview` | also write `preview.glb` in each map folder (see above) |
@@ -122,6 +123,14 @@ fft_maps/
   MAP056_Orbonne_Monastery/
   ...
 ```
+
+With `--paths FILE`, each map goes in the folder given for it in FILE instead: a list of
+paths relative to the output folder, one per line, ending with a file (or folder) name
+that starts with the map number, e.g. `./CHAPTER_1/Dorter_Slums/MAP032_Slums_in_Dorter.gltf`
+puts MAP032 in `CHAPTER_1/Dorter_Slums/`. Only the folders are taken from it, so one line
+per map is enough; the files keep their names. Maps it doesn't list stay in
+`MAPnnn_Name/`. `sorted_paths.txt` sorts the maps by chapter (battles), cutscene-only
+maps, side quests, skirmishes and unused maps.
 
 Folder and file names are the map number plus the battlefield name the game's debug menu
 gives it, from `map_names.tsv` (edit it to rename things; maps it doesn't name are just
@@ -228,11 +237,13 @@ order = its rows in sector order; textures and meshes matched separately by size
 |---|---|
 | `fftrip.py` | command line, input handling, model building, textures |
 | `fftmap.py` | GNS / mesh / texture parsing, map states |
+| `meshanim.py` | playing the animated meshes' animations |
 | `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
 | `textures.py` | texture layout, colouring and texture animations (cropped frames) |
 | `blend.py` | `.blend` writer: runs inside Blender, imports the `.gltf`, animates the textures |
 | `discimage.py`, `ecm.py` | disc image reading, ECM decoding (from FF9rip) |
 | `map_names.tsv` | map numbers → names |
+| `sorted_paths.txt` | the maps sorted into folders, for `--paths` |
 | `tools/make_test_disc.py` | builds a small synthetic disc image to test with (needs `pycdlib`) |
 | `tools/render_gltf.py` | software-renders a ripped `.gltf` to a PNG, for checking |
 

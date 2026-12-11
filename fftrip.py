@@ -37,6 +37,29 @@ def safe(s):
     return s or "unnamed"
 
 
+def load_paths(path):
+    """{map number: folder} from a list of paths (one per line, relative to the output
+    folder), each ending with a file or folder name starting with MAPnnn, like
+    ./CHAPTER_1/Dorter_Slums/MAP032_Slums_in_Dorter.gltf: the map goes in that file's
+    folder, or in that folder."""
+    out = {}
+    with open(path, encoding="utf-8-sig") as f:
+        for n, line in enumerate(f, 1):
+            p = line.strip().replace("\\", "/")
+            if not p or p.startswith("#"):
+                continue
+            parts = [x for x in p.split("/") if x not in ("", ".")]
+            m = re.match(r"MAP(\d{3})", parts[-1], re.I) if parts else None
+            if not m or ".." in parts:
+                print(f"{path}:{n}: no MAPnnn file name, ignored: {p}", file=sys.stderr)
+                continue
+            num = int(m.group(1))
+            folder = "/".join(parts[:-1] if "." in parts[-1] else parts)
+            if out.setdefault(num, folder) != folder:
+                print(f"{path}:{n}: MAP{num:03d} already goes in {out[num]}, ignored: {p}", file=sys.stderr)
+    return out
+
+
 def load_names(path=os.path.join(HERE, "map_names.tsv")):
     names = {}
     if os.path.exists(path):
@@ -549,7 +572,8 @@ def rip_map(source, gns_name, names, args, manifest):
     if not m.mesh_files:
         print(f"  MAP{num:03d}: no readable mesh files, skipped")
         return 0
-    folder = os.path.join(args.out, folder_name)
+    rel = args.folders.get(num, folder_name)
+    folder = os.path.join(args.out, rel)
     states = m.states()
     if args.states == "default":
         states = states[:1]
@@ -577,7 +601,7 @@ def rip_map(source, gns_name, names, args, manifest):
         counts = st.primary.counts if st.primary is not None else (0, 0, 0, 0)
         files = sorted({r.filename for r in m.resources
                         if r.filename and (r.state == state or r.state == m.default_state)})
-        row = dict(folder=folder_name, file=name, map=f"{num:03d}", name=title, state=state_label(state),
+        row = dict(folder=rel.replace(os.sep, "/"), file=name, map=f"{num:03d}", name=title, state=state_label(state),
                    textured_tris=counts[0], textured_quads=counts[1], untextured_tris=counts[2],
                    untextured_quads=counts[3], animated_meshes=len([o for o, _ in model.objects if o != "map"]),
                    palettes=" ".join(f"{p:02d}" for p in used), texanim_frames=0,
@@ -627,6 +651,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", help="disc image (.cue/.bin/.iso/.bin.ecm) or an extracted MAP folder")
     ap.add_argument("-o", "--out", default="fft_maps", help="output folder (default: fft_maps)")
+    ap.add_argument("--paths", metavar="FILE",
+                    help="where to put each map: a list of paths relative to the output folder, one per "
+                         "line, ending with a MAPnnn file (or folder) name, e.g. "
+                         "CHAPTER_1/Dorter_Slums/MAP032_Slums_in_Dorter.gltf (see sorted_paths.txt)")
     ap.add_argument("--only", default="", help="only these map numbers, e.g. 1,56,85")
     ap.add_argument("--states", choices=("all", "default"), default="all",
                     help="'all' (default): every state that looks different (night, other "
@@ -673,6 +701,7 @@ def main():
         os.makedirs(args.out, exist_ok=True)
         manifest, total = [], 0
         args.blend_jobs = []
+        args.folders = load_paths(args.paths) if args.paths else {}
         for g in gns_list:
             num = int(re.sub(r"\D", "", g[:-4]) or 0)
             if only is not None and num not in only:
