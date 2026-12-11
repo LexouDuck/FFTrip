@@ -9,7 +9,8 @@ whose first byte links a mesh to a parent mesh. List n is for animated mesh n % 
 animation state n // 8: state 0 plays from the start, the others when an event sets them.
 
 Playback follows GaneshaDx: each step tweens the mesh from where it is to (or by) its
-keyframe over its duration, then goes to its next step (0: stop). A mesh's vertices are
+keyframe over its duration, then goes to its next step (0: stop). An event's animation
+starts from where state 0 left the mesh. A mesh's vertices are
 rotated (x, then y, then z), scaled, moved, then transformed by its parent mesh, if any.
 All of this is in view space (-x, -y, z), like the rest of fftrip.
 """
@@ -57,16 +58,23 @@ def _tween(kind, start, end, p, initial):
     return out
 
 
-def simulate(chunk, index, max_frames=MAX_FRAMES):
+def simulate(chunk, index, max_frames=MAX_FRAMES, start=None):
     """Rotation (degrees), position and scale of a mesh at each 1/60 s of animation list
     `index`, as (n, 3) arrays, and how it continues past the last frame: ("loop", start
     frame), ("hold", None) when it stops, or ("cut", None) when it runs past max_frames.
+    `start`: the mesh's (rotation, position, scale) when the list starts, if it's already
+    been placed (else it starts from nothing, and its first step puts it where it says).
     None if the list doesn't start with a keyframe."""
     prog = steps(chunk, index)
     if not 1 <= prog[0][0] <= 128:
         return None
-    rot, pos, scale = np.zeros(3), np.zeros(3), np.ones(3)
-    frames, seen, i, initial = [], {}, 0, True
+    if start is None:
+        rot, pos, scale = np.zeros(3), np.zeros(3), np.ones(3)
+        initial = True
+    else:
+        rot, pos, scale = (np.array(v, np.float64) for v in start)
+        initial = False
+    frames, seen, i = [], {}, 0
     while True:
         n, nxt, dur = prog[i]
         if not 1 <= n <= 128:
@@ -152,13 +160,19 @@ def rotation_matrix(deg):
 def map_animations(chunk, meshes):
     """For a map's animated meshes (numbers 1..8): their parent links, and the animations of
     each animation state that moves something: [dict(state, frames, end, meshes={n: values})]
-    with values {rot, pos, scale} as (frames + 1, 3) arrays. A mesh that state 0 doesn't move
-    stays still (at no rotation, position 0, scale 1)."""
+    with values {rot, pos, scale} as (frames + 1, 3) arrays. A mesh that state 0 doesn't place
+    stays still (at no rotation, position 0, scale 1). Events start from where state 0 leaves
+    the meshes: the end of their state-0 animation, or the start of its loop."""
     links = {n: parent(chunk, n - 1) for n in meshes}
     links = {n: (p if p in meshes and p != n else 0) for n, p in links.items()}
-    anims = []
+    anims, placed = [], {}
     for state in range(8):
-        sims = {n: simulate(chunk, n - 1 + 8 * state) for n in meshes}
+        sims = {n: simulate(chunk, n - 1 + 8 * state, start=placed.get(n)) for n in meshes}
+        if state == 0:
+            for n, s in sims.items():
+                if s is not None:
+                    f = s["end"][1] if s["end"][0] == "loop" else -1
+                    placed[n] = (s["rot"][f], s["pos"][f], s["scale"][f])
         sims = {n: s for n, s in sims.items() if s is not None}
         if not sims:
             continue

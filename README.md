@@ -192,7 +192,8 @@ Per map, from the mesh files:
   glTF, each is a node `animated_mesh_N_move` (position, scale) holding
   `animated_mesh_N_turn` (rotation) holding the mesh, and `mesh animations` is what the
   game plays as the map loads, looping if it loops (sampled at 60 fps). The game can switch
-  to other lists on events: those are the glTF's other animations, `mesh animations, state
+  to other lists on events, which move the meshes on from where they are (MAP036's bells
+  swing from their belfry): those are the glTF's other animations, `mesh animations, state
   N (event)` (each one also keeps the meshes it doesn't move doing what they did, so
   that it can be played by itself). In a glTF viewer, pick the animation to play (the
   [Babylon.js sandbox](https://sandbox.babylonjs.com/) has a menu for it). In Blender's
