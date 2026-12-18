@@ -287,10 +287,10 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `meshanim.py` | playing the animated meshes' animations |
 | `views.py` | which polygons block the camera views (`map_view_blockers`) |
 | `gltfanim.py` | texture animations in the glTF (`--gltf-texture-animations`) |
-| `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
+| `export.py` | a ripped map as the riplib model (`riplib/model.py`), which `riplib/export.py` writes as glTF, COLLADA, OBJ and PNG |
 | `textures.py` | texture layout, colouring and texture animations (cropped frames) |
 | `blend.py` | `.blend` writer: runs inside Blender, imports the `.gltf`, animates the textures |
-| `riplib/` | code shared by every *rip script (FF8rip, FF9rip, FFTrip, CvSotNrip, MGSrip, MPHDSrip, SotCrip, SC2rip; the same files in each): `discimage.py` + `ecm.py` read disc images (`.cue`/`.bin`/`.iso`/`.bin.ecm`), `ndsrom.py` DS ROMs |
+| `riplib/` | code shared by every *rip script (FF8rip, FF9rip, FFTrip, CvSotNrip, MGSrip, MPHDSrip, SotCrip, SC2rip; the same files in each): `discimage.py` + `ecm.py` read disc images (`.cue`/`.bin`/`.iso`/`.bin.ecm`), `ndsrom.py` DS ROMs; `model.py` is the model every ripper builds before writing files (nodes, meshes, skins, materials, animations), which `export.py` writes as glTF, GLB, COLLADA and OBJ |
 | `map_names.tsv` | map numbers → names |
 | `sorted_paths.txt` | the maps sorted into folders, for `--paths` |
 | `tools/make_test_disc.py` | builds a small synthetic disc image to test with (needs `pycdlib`) |
