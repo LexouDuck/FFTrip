@@ -53,6 +53,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--palette-textures` | one texture per palette used (`_texNN.png`: the whole tileset in palette NN) instead of one per map |
 | `--double-sided` | make every polygon double-sided (leaving out the back-side twins, see below) |
 | `--no-anim-meshes` | leave out the animated mesh parts |
+| `--no-anims` | don't animate the mesh parts (they stay, still, in their rest pose); the texture animations stay |
 | `--keep-hidden` | keep the polygons the game never draws (see below) |
 | `--no-view-blockers` | keep the polygons the game hides from camera views they'd block in `map`, instead of in `map_view_blockers` (see below) |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |

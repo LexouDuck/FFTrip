@@ -14,6 +14,7 @@ room arrangements, weather) that look different are written next to it with a su
     python fftrip.py "Final Fantasy Tactics.cue" --list       # what would be ripped
 """
 import argparse
+import copy
 import csv
 import hashlib
 import math
@@ -567,6 +568,9 @@ def blend_job(folder, name, lay, anims, args, model, gltf=None):
     blend = os.path.abspath(os.path.join(folder, f"{name}.blend"))
     included = {a["anim"] for a in out}
     groups = [g for g in trigger_groups(anims) if set(g) <= included]
+    if args.no_anims:                   # no moving mesh parts on the timeline either
+        model = copy.copy(model)
+        model.animations = []
     segments, mesh_keys = blend_timeline(model, out, groups)
     args.blends.add_gltf(gltf or blend[:-6] + ".gltf", blend, temp=bool("gltf" not in args.formats or gltf),
                          hook=os.path.join(HERE, "blend.py"), pack=args.blend_pack, fps=args.fps or 60, anims=out,
@@ -834,6 +838,7 @@ def main():
                     help="make every polygon double-sided (and leave out the back-side twins the game "
                          "uses for that); by default they're single-sided, as in the game")
     ap.add_argument("--no-anim-meshes", action="store_true", help="leave out the animated mesh parts")
+    cli.add_no_anims(ap, "the animated mesh parts stay, still")
     ap.add_argument("--no-view-blockers", action="store_true",
                     help="keep the polygons the game hides from some camera views in the map object, "
                          "instead of in map_view_blockers")
