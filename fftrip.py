@@ -30,6 +30,7 @@ import meshanim
 import textures
 import views
 from fftmap import state_label, state_name
+from riplib import discimage
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UNIT = 28            # game units per tile side; --scale default makes a tile 1 m wide
@@ -82,36 +83,15 @@ class DiscSource:
     """The MAP directory of a disc image; files are found by the LBA the GNS gives."""
 
     def __init__(self, path, tmpdir):
-        import ecm
-        from discimage import DiscImage, bin_from_cue
-        src = path
-        if path.lower().endswith(".cue"):
-            src = bin_from_cue(path)
-            if not os.path.exists(src) and os.path.exists(src + ".ecm"):
-                src += ".ecm"
-            elif not os.path.exists(src):
-                raise SystemExit(f"{path} refers to {os.path.basename(src)}, which doesn't exist next to it")
-        if ecm.is_ecm(src):
-            decoded = os.path.join(tmpdir, safe(os.path.basename(src)) + ".bin")
-            name = os.path.basename(src)
-
-            def progress(done, total):
-                print(f"\r  decoding {name}: {100 * done // max(total, 1)}%", end="", flush=True)
-
-            try:
-                ecm.decode(src, decoded, progress=progress)
-            except ecm.ECMError as e:
-                raise SystemExit(f"\n{e}")
-            print(f"\r  decoding {name}: done, checksum OK", flush=True)
-            src = decoded
-        self.disc = DiscImage(src)
+        self.disc = discimage.open_image(path, tmpdir)
         try:
             entries = self.disc.listdir("MAP")
         except FileNotFoundError:
+            self.disc.close()
             raise SystemExit(f"{path}: no MAP directory on this disc - is it Final Fantasy Tactics?")
         self.files = {n.upper(): (lba, size) for n, lba, size, d in entries if not d}
         self.by_lba = {lba: (n, size) for n, (lba, size) in self.files.items()}
-        self.disc_sectors = os.path.getsize(self.disc.path) // self.disc.sector_size
+        self.disc_sectors = self.disc.sector_count
 
     def gns_files(self):
         return sorted(n for n in self.files if n.endswith(".GNS"))
@@ -135,6 +115,9 @@ class DiscSource:
         for n in sorted(self.files):
             yield n, self.files[n][0], self.read_name(n)
 
+    def close(self):
+        self.disc.close()
+
 
 class FolderSource:
     """An extracted MAP folder. Files are matched to GNS rows through lba.tsv (written by
@@ -155,6 +138,9 @@ class FolderSource:
 
     def gns_files(self):
         return sorted(n for n in self.names if n.endswith(".GNS"))
+
+    def close(self):
+        pass
 
     def read_name(self, name):
         with open(os.path.join(self.path, self.names[name]), "rb") as f:
@@ -187,6 +173,17 @@ class FolderSource:
             return None
         r.filename = n
         return self.read_name(n)
+
+
+def open_game(path, tmpdir):
+    """The maps' files from a disc image (.cue/.bin/.iso/.bin.ecm, through riplib.discimage)
+    or an extracted MAP folder."""
+    if os.path.isdir(path):
+        return FolderSource(path)
+    try:
+        return DiscSource(path, tmpdir)
+    except (OSError, discimage.DiscError) as e:
+        raise SystemExit(f"error: {e}")
 
 
 def dump(source, dest):
@@ -905,11 +902,12 @@ def main():
     args = ap.parse_args()
 
     with tempfile.TemporaryDirectory() as tmp:
-        source = FolderSource(args.input) if os.path.isdir(args.input) else DiscSource(args.input, tmp)
+        source = open_game(args.input, tmp)
         if args.dump:
             if isinstance(source, FolderSource):
                 raise SystemExit("--dump needs a disc image")
             dump(source, args.dump)
+            source.close()
             return
         only = {int(x) for x in re.split(r"[,\s]+", args.only) if x.strip()} if args.only else None
         names = load_names()
@@ -929,6 +927,7 @@ def main():
             w = csv.DictWriter(f, MANIFEST_COLS, delimiter="\t", lineterminator="\n")
             w.writeheader()
             w.writerows(manifest)
+        source.close()
         make_blends(args.blend_jobs, args.blender)
         print(f"{total} models written to {args.out}")
 

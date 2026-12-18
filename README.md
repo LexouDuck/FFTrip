@@ -290,7 +290,7 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `export.py` | glTF, COLLADA, OBJ and PNG writers (from CvSotNrip / FF9rip) |
 | `textures.py` | texture layout, colouring and texture animations (cropped frames) |
 | `blend.py` | `.blend` writer: runs inside Blender, imports the `.gltf`, animates the textures |
-| `discimage.py`, `ecm.py` | disc image reading, ECM decoding (from FF9rip) |
+| `riplib/` | code shared by every *rip script (FF8rip, FF9rip, FFTrip, CvSotNrip, MGSrip, MPHDSrip, SotCrip, SC2rip; the same files in each): `discimage.py` + `ecm.py` read disc images (`.cue`/`.bin`/`.iso`/`.bin.ecm`), `ndsrom.py` DS ROMs |
 | `map_names.tsv` | map numbers → names |
 | `sorted_paths.txt` | the maps sorted into folders, for `--paths` |
 | `tools/make_test_disc.py` | builds a small synthetic disc image to test with (needs `pycdlib`) |
