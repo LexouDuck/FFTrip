@@ -56,7 +56,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--no-anims` | don't animate the mesh parts (they stay, still, in their rest pose); the texture animations stay |
 | `--keep-hidden` | keep the polygons the game never draws (see below) |
 | `--no-view-blockers` | keep the polygons the game hides from camera views they'd block in `map`, instead of in `map_view_blockers` (see below) |
-| `--no-tex-anim` | don't write texture-animation frame PNGs |
+| `--no-tex-anims` | no texture animations: no frame PNGs, none in the `.gltf` (`--gltf-texture-animations`) or the `.blend`, no `texture_animations` in the glTF's extras |
 | `--gltf-texture-animations` | put the texture animations in the `.gltf` (see below) |
 | `--fps N` | play the animations (mesh parts, textures) at N frames per second (default: 60, the game's) |
 | `--formats LIST` | what to write for each model, comma-separated: `gltf` (`.gltf` + `.bin`), `glb`, `dae`, `obj`, `blend` (made by Blender from the glTF, see `--blender`); `none` for the textures only. Default: `gltf` (`--format` is the same option) |

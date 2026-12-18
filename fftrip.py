@@ -750,8 +750,7 @@ def rip_map(source, gns_name, names, args, manifest):
             args.log.warn(f"{name}: no polygons, skipped")
             continue
         model, lay, used, stats = built
-        base, anims = textures.render(ts, lay, not args.no_tex_anim or "blend" in args.formats
-                                      or args.gltf_texture_animations)
+        base, anims = textures.render(ts, lay, not args.no_tex_anims)
         for k, mat in model.materials.items():
             if k != "black":
                 mat["texture"] = base[k[1]]
@@ -844,7 +843,7 @@ def main():
                          "instead of in map_view_blockers")
     ap.add_argument("--keep-hidden", action="store_true",
                     help="keep the polygons the game never draws (hidden from every camera angle)")
-    ap.add_argument("--no-tex-anim", action="store_true", help="don't write texture-animation frame PNGs")
+    cli.add_no_tex_anims(ap, "nor in the .blend")
     ap.add_argument("--gltf-texture-animations", action="store_true",
                     help="put the texture animations in the .gltf, with the KHR_texture_transform and "
                          "KHR_animation_pointer extensions (few programs play them; the others show "
