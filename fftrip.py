@@ -10,7 +10,7 @@ room arrangements, weather) that look different are written next to it with a su
     python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps
     python fftrip.py "Final Fantasy Tactics.bin" -o fft_maps --only 1,56
     python fftrip.py path/to/MAP -o fft_maps                 # an extracted MAP folder
-    python fftrip.py "Final Fantasy Tactics.cue" --dump MAP   # just copy the MAP folder out
+    python fftrip.py "Final Fantasy Tactics.cue" --dump files # just copy the MAP folder out
 """
 import argparse
 import csv
@@ -31,6 +31,7 @@ import textures
 import views
 from fftmap import state_label, state_name
 from riplib import discimage
+from riplib import cli
 from riplib.log import Log
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -122,7 +123,7 @@ class DiscSource:
 
 class FolderSource:
     """An extracted MAP folder. Files are matched to GNS rows through lba.tsv (written by
-    --dump) when present, else the way GaneshaDx does it: a map's files MAPnnn.<number> in
+    --dump files) when present, else the way GaneshaDx does it: a map's files MAPnnn.<number> in
     increasing number order belong to its GNS rows in increasing LBA order."""
 
     def __init__(self, path):
@@ -174,6 +175,9 @@ class FolderSource:
             return None
         r.filename = n
         return self.read_name(n)
+
+
+DUMPS = {"files": "the disc's MAP folder, with lba.tsv, which fftrip reads like a disc"}
 
 
 def open_game(path, tmpdir):
@@ -897,17 +901,17 @@ def main():
                          "set up (needs Blender 3.4+)")
     ap.add_argument("--blender", metavar="PATH", help="Blender executable to use for --blend")
     ap.add_argument("--blend-pack", action="store_true", help="pack the textures into the .blend files")
-    ap.add_argument("--dump", metavar="DIR", help="copy the disc's MAP folder (+ lba.tsv) to DIR and stop")
+    cli.add_dump(ap, DUMPS)
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     args.log = Log(verbose=args.verbose)
 
     with tempfile.TemporaryDirectory() as tmp:
         source = open_game(args.input, tmp)
-        if args.dump:
+        if cli.dump_kinds(args, DUMPS):
             if isinstance(source, FolderSource):
-                raise SystemExit("--dump needs a disc image")
-            dump(source, args.dump)
+                raise SystemExit("--dump files needs a disc image")
+            dump(source, cli.dump_folder(args.out, "files"))
             source.close()
             return
         only = {int(x) for x in re.split(r"[,\s]+", args.only) if x.strip()} if args.only else None

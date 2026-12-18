@@ -38,7 +38,7 @@ python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps
 python fftrip.py "Final Fantasy Tactics.bin" -o fft_maps --only 1,56,85     # some maps only
 python fftrip.py "Final Fantasy Tactics.bin.ecm" -o fft_maps                # ECM images work too
 python fftrip.py path/to/MAP -o fft_maps                                   # an extracted MAP folder
-python fftrip.py "Final Fantasy Tactics.cue" --dump MAP                    # copy the MAP folder out (+ lba.tsv)
+python fftrip.py "Final Fantasy Tactics.cue" --dump files                  # copy the MAP folder out (+ lba.tsv)
 python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps --blend           # also .blend files
 ```
 
@@ -64,7 +64,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--blend` | also write a `.blend` per model, with the looping texture animations set up |
 | `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
 | `--blend-pack` | pack the textures into the `.blend` files instead of referencing the PNGs |
-| `--dump DIR` | copy the disc's MAP folder into DIR with an `lba.tsv`, and stop |
+| `--dump files` | instead of ripping, copy the disc's MAP folder into `<out>/_dump/files/` with an `lba.tsv` (fftrip reads that folder like the disc), and stop |
 | `-v` | note in the manifest how many stored normals were turned around (see below) |
 
 ### Texture animations and `.blend` files
