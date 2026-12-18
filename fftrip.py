@@ -31,6 +31,7 @@ import textures
 import views
 from fftmap import state_label, state_name
 from riplib import discimage
+from riplib.log import Log
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UNIT = 28            # game units per tile side; --scale default makes a tile 1 m wide
@@ -765,9 +766,9 @@ def rip_map(source, gns_name, names, args, manifest):
     title = names.get(num, "")
     folder_name = f"MAP{num:03d}" + (f"_{safe(title)}" if title else "")
     for e in m.errors:
-        print(f"  {gns_name}: {e}", file=sys.stderr)
+        args.log.warn(f"{gns_name}: {e}")
     if not m.mesh_files:
-        print(f"  MAP{num:03d}: no readable mesh files, skipped")
+        args.log.warn(f"MAP{num:03d}: no readable mesh files, skipped")
         return 0
     rel = args.folders.get(num, folder_name)
     folder = os.path.join(args.out, rel)
@@ -785,7 +786,7 @@ def rip_map(source, gns_name, names, args, manifest):
                             textures.palette_layout if args.palette_textures else textures.composite_layout,
                             args.keep_hidden, not args.no_view_blockers)
         if built is None:
-            print(f"  {name}: no polygons, skipped")
+            args.log.warn(f"{name}: no polygons, skipped")
             continue
         model, lay, used, stats = built
         base, anims = textures.render(ts, lay, not args.no_tex_anim or args.blend or args.gltf_texture_animations)
@@ -847,11 +848,10 @@ def rip_map(source, gns_name, names, args, manifest):
             row["note"] = f"stored normals turned around: {stats['normals_turned']}"
         manifest.append(row)
         written += 1
-        tris = sum(len(p["tris"]) for _, ps in model.objects for p in ps)
-        print(f"  {name}: {tris} triangles, {len(used)} palettes"
-              + (f", {len(frames)} texture-animation frames" if frames else ""))
+        args.log.model(name, f"MAP{num:03d}{state_name(state)}",
+                       dict(export.to_model(model).stats(), tex_anims=len(anims)))
     for r in m.missing:
-        print(f"  MAP{num:03d}: file for {r} not found", file=sys.stderr)
+        args.log.warn(f"MAP{num:03d}: file for {r} not found")
     return written
 
 
@@ -900,6 +900,7 @@ def main():
     ap.add_argument("--dump", metavar="DIR", help="copy the disc's MAP folder (+ lba.tsv) to DIR and stop")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
+    args.log = Log(verbose=args.verbose)
 
     with tempfile.TemporaryDirectory() as tmp:
         source = open_game(args.input, tmp)
@@ -929,7 +930,7 @@ def main():
             w.writerows(manifest)
         source.close()
         make_blends(args.blend_jobs, args.blender)
-        print(f"{total} models written to {args.out}")
+        args.log.done(args.out)
 
 
 if __name__ == "__main__":
