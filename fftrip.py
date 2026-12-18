@@ -857,6 +857,7 @@ def main():
     cli.add_dump(ap, DUMPS)
     cli.add_list(ap)
     cli.add_verbose(ap)
+    cli.sort_help(ap, "fftrip")
     args = ap.parse_args()
     args.log = Log(verbose=args.verbose)
 
