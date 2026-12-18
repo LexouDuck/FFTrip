@@ -20,7 +20,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 
 import numpy as np
 
@@ -847,6 +846,7 @@ def main():
                          "the model as without this)")
     cli.add_formats(ap)
     cli.add_blender(ap, "Blender 3.4 or newer")
+    cli.add_tmp(ap)
     ap.add_argument("--blend-pack", action="store_true", help="pack the textures into the .blend files")
     cli.add_dump(ap, DUMPS)
     cli.add_list(ap)
@@ -854,7 +854,7 @@ def main():
     args = ap.parse_args()
     args.log = Log(verbose=args.verbose)
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with cli.tempdir(args, "fftrip_") as tmp:
         source = open_game(args.input, tmp)
         if cli.dump_kinds(args, DUMPS):
             if isinstance(source, FolderSource):
