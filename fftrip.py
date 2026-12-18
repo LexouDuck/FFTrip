@@ -613,7 +613,7 @@ def _events(model, tex, groups):
 
 
 def gltf_clips(model, tex, groups):
-    """The glTF's animations with --gltf-texture-animations (for gltfanim.split_model): the
+    """The glTF's animations with --gltf-tex-anims (for gltfanim.split_model): the
     looping animations (one whole cycle of them all, if not too long), then each event, as
     in the .blend's timeline, each with the looping animations still going."""
     loop0 = next((a for a in model.animations if a["state"] == 0), None)
@@ -782,8 +782,8 @@ def rip_map(source, gns_name, names, args, manifest):
         for f, crop in frames:
             export.save_png(os.path.join(folder, f), crop)
         row["texanim_frames"] = len(frames)
-        plain = None                     # the glTF to make the .blend from
-        if "gltf" in args.formats and args.gltf_texture_animations:
+        split = None                     # with --gltf-tex-anims: the model cut along the animated texture parts
+        if args.gltf_tex_anims and ("gltf" in args.formats or "glb" in args.formats):
             tex = playable(anims)
             included = {a["anim"] for a in tex}
             clips = gltf_clips(model, tex, [g for g in trigger_groups(anims) if set(g) <= included])
@@ -791,14 +791,18 @@ def rip_map(source, gns_name, names, args, manifest):
                                               + ("" if part is None else f"_part{part}") + "_sheet.png")
             split = gltfanim.split_model(model, base, tex, clips, sheet)
             export.write_textures(folder, split)
-            export.write_gltf(folder, split)
-            if "blend" in args.formats:
-                plain = os.path.join(folder, f"{name}_blend_source.gltf")
-                export.write_gltf(folder, model, plain)
-        elif "gltf" in args.formats or "blend" in args.formats:
-            export.write_gltf(folder, model)
+        if "gltf" in args.formats:
+            export.write_gltf(folder, split or model, tex_anims=args.gltf_tex_anims)
         if "glb" in args.formats:
-            export.write_glb(folder, model)
+            export.write_glb(folder, split or model, tex_anims=args.gltf_tex_anims)
+        plain = None                     # the glTF to make the .blend from, when the .gltf won't do
+        if "blend" in args.formats:
+            if "gltf" not in args.formats:
+                export.write_gltf(folder, model, tex_anims=True)     # deleted once read
+            elif split is not None or any(a.get("tex") for a in model.animations):
+                # the .blend wants the plain model, with the mesh animations' texture changes
+                plain = os.path.join(folder, f"{name}_blend_source.gltf")
+                export.write_gltf(folder, model, plain, tex_anims=True)
         if "blend" in args.formats:
             blend_job(folder, name, lay, anims, args, model, plain)
         if "dae" in args.formats:
@@ -844,10 +848,7 @@ def main():
     ap.add_argument("--keep-hidden", action="store_true",
                     help="keep the polygons the game never draws (hidden from every camera angle)")
     cli.add_no_tex_anims(ap, "nor in the .blend")
-    ap.add_argument("--gltf-texture-animations", action="store_true",
-                    help="put the texture animations in the .gltf, with the KHR_texture_transform and "
-                         "KHR_animation_pointer extensions (few programs play them; the others show "
-                         "the model as without this)")
+    cli.add_gltf_tex_anims(ap, "the others show the model as without this")
     cli.add_fps(ap, "60, the game's")
     cli.add_formats(ap)
     cli.add_blender(ap, "Blender 3.4 or newer")

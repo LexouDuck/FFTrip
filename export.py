@@ -141,16 +141,18 @@ def write_textures(folder, model):
     rexport.write_textures(folder, to_model(model, animations=False))
 
 
-def write_gltf(folder, model, path=None):
+def write_gltf(folder, model, path=None, tex_anims=False):
     """<name>.gltf + <name>.bin (or path and its .bin), referencing the textures as the PNGs
-    next to them (The Models Resource wants them as separate files)."""
+    next to them (The Models Resource wants them as separate files); tex_anims: with the
+    texture animations (--gltf-tex-anims)."""
     name = os.path.basename(path)[:-5] if path else model.name
-    rexport.write_gltf(os.path.dirname(path) if path else folder, to_model(model), tex_anims=True, name=name, indent=1)
+    rexport.write_gltf(os.path.dirname(path) if path else folder, to_model(model), tex_anims=tex_anims, name=name,
+                       indent=1)
 
 
-def write_glb(folder, model):
+def write_glb(folder, model, tex_anims=False):
     """<name>.glb (--formats glb), referencing the textures as the PNGs next to it."""
-    rexport.write_glb(folder, to_model(model))
+    rexport.write_glb(folder, to_model(model), tex_anims=tex_anims)
 
 
 def write_obj(folder, model, comment=""):

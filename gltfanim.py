@@ -1,5 +1,5 @@
 """
-Texture animations in the glTF (--gltf-texture-animations), with the KHR_texture_transform
+Texture animations in the glTF (--gltf-tex-anims), with the KHR_texture_transform
 and KHR_animation_pointer extensions.
 
 glTF can't change a texture's pixels over time, but it can move where a material samples

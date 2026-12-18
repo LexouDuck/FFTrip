@@ -56,8 +56,8 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--no-anims` | don't animate the mesh parts (they stay, still, in their rest pose); the texture animations stay |
 | `--keep-hidden` | keep the polygons the game never draws (see below) |
 | `--no-view-blockers` | keep the polygons the game hides from camera views they'd block in `map`, instead of in `map_view_blockers` (see below) |
-| `--no-tex-anims` | no texture animations: no frame PNGs, none in the `.gltf` (`--gltf-texture-animations`) or the `.blend`, no `texture_animations` in the glTF's extras |
-| `--gltf-texture-animations` | put the texture animations in the `.gltf` (see below) |
+| `--no-tex-anims` | no texture animations: no frame PNGs, none in the `.gltf` (`--gltf-tex-anims`) or the `.blend`, no `texture_animations` in the glTF's extras |
+| `--gltf-tex-anims` | put the texture animations in the `.gltf` / `.glb` (see below) |
 | `--fps N` | play the animations (mesh parts, textures) at N frames per second (default: 60, the game's) |
 | `--formats LIST` | what to write for each model, comma-separated: `gltf` (`.gltf` + `.bin`), `glb`, `dae`, `obj`, `blend` (made by Blender from the glTF, see `--blender`); `none` for the textures only. Default: `gltf` (`--format` is the same option) |
 | `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
@@ -70,7 +70,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 ### Texture animations and `.blend` files
 
 glTF, COLLADA and OBJ have no way to describe a texture that changes over time (except
-with glTF extensions few programs play, which `--gltf-texture-animations` uses: see
+with glTF extensions few programs play, which `--gltf-tex-anims` uses: see
 below), so in those formats the textures show the first frame and the frames are given as
 separate PNGs. Each frame PNG
 only holds the rectangle of the texture that the animation changes (a few dozen pixels
@@ -108,9 +108,9 @@ the `.blend`). The animated meshes move by the keys on their `animated_mesh_N_mo
 `animated_mesh_N_turn` empties (the mesh objects themselves don't move: they're
 children of those).
 
-### Texture animations in the glTF (`--gltf-texture-animations`)
+### Texture animations in the glTF (`--gltf-tex-anims`)
 
-With `--gltf-texture-animations`, the `.gltf` plays the texture animations too, through two
+With `--gltf-tex-anims`, the `.gltf` (or `.glb`) plays the texture animations too, through two
 glTF extensions: `KHR_texture_transform`, which lets a material shift where it samples its
 texture, and `KHR_animation_pointer`, which lets an animation change that shift over time.
 Few programs play them: the [Babylon.js sandbox](https://sandbox.babylonjs.com/) does
@@ -139,7 +139,7 @@ module is installed, it does it directly): `riplib/blend.py`, the same in every 
 imports and saves, and fftrip's `blend.py` adds the texture animations and the timeline in
 between. The `.blend` references the PNGs next to it unless `--blend-pack`. Without `gltf` in
 `--formats`, the `.gltf` is only written for Blender to read and deleted afterwards (likewise
-a plain one, `_blend_source.gltf`, with `--gltf-texture-animations`).
+a plain one, `_blend_source.gltf`, when the `.gltf` isn't what the `.blend` needs).
 
 ## Output layout
 
@@ -289,7 +289,7 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `fftmap.py` | GNS / mesh / texture parsing, map states |
 | `meshanim.py` | playing the animated meshes' animations |
 | `views.py` | which polygons block the camera views (`map_view_blockers`) |
-| `gltfanim.py` | texture animations in the glTF (`--gltf-texture-animations`) |
+| `gltfanim.py` | texture animations in the glTF (`--gltf-tex-anims`) |
 | `export.py` | a ripped map as the riplib model (`riplib/model.py`), which `riplib/export.py` writes as glTF, COLLADA, OBJ and PNG |
 | `textures.py` | texture layout, colouring and texture animations (cropped frames) |
 | `blend.py` | hook of `riplib/blend.py` for the `.blend` files: runs inside Blender, after the `.gltf` is imported, and animates the textures |
