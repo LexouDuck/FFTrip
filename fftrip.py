@@ -846,7 +846,7 @@ def main():
                          "KHR_animation_pointer extensions (few programs play them; the others show "
                          "the model as without this)")
     cli.add_formats(ap)
-    ap.add_argument("--blender", metavar="PATH", help="Blender executable to use for --formats blend")
+    cli.add_blender(ap, "Blender 3.4 or newer")
     ap.add_argument("--blend-pack", action="store_true", help="pack the textures into the .blend files")
     cli.add_dump(ap, DUMPS)
     cli.add_list(ap)
