@@ -147,14 +147,7 @@ def write_gltf(folder, model, path=None):
     rexport.write_gltf(os.path.dirname(path) if path else folder, to_model(model), tex_anims=True, name=name, indent=1)
 
 
-def write_glb(path, model):
-    """One self-contained binary glTF file, textures included, as a still model in its rest
-    pose (for previews)."""
-    rexport.write_glb(os.path.dirname(path), to_model(model, animations=False), embed_textures=True,
-                      name=os.path.basename(path)[:-4])
-
-
-def write_glb_file(folder, model):
+def write_glb(folder, model):
     """<name>.glb (--formats glb), referencing the textures as the PNGs next to it."""
     rexport.write_glb(folder, to_model(model))
 
