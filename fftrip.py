@@ -850,7 +850,7 @@ def main():
     ap.add_argument("--blend-pack", action="store_true", help="pack the textures into the .blend files")
     cli.add_dump(ap, DUMPS)
     cli.add_list(ap)
-    ap.add_argument("-v", "--verbose", action="store_true")
+    cli.add_verbose(ap)
     args = ap.parse_args()
     args.log = Log(verbose=args.verbose)
 
