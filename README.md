@@ -6,11 +6,12 @@ ready-to-upload folders, one per map, each containing
 | file | contents |
 |---|---|
 | `<name>.gltf` + `<name>.bin` | glTF 2.0: node `map` (the map), `map_view_blockers` (what the game hides from camera views it'd block, see below) + `animated_mesh_N` (the map's moving parts, with their animations), unlit materials |
-| `<name>.dae` | COLLADA 1.4.1, same content |
-| `<name>.obj` / `.mtl` | Wavefront OBJ, one object per part |
-| `<name>_tex.png` | the map's texture, each tile in its own palette (shared by all three formats; see below) |
+| `<name>.glb` | with `--formats glb`: the same in one binary glTF file |
+| `<name>.dae` | with `--formats dae`: COLLADA 1.4.1, same content |
+| `<name>.obj` / `.mtl` | with `--formats obj`: Wavefront OBJ, one object per part |
+| `<name>_tex.png` | the map's texture, each tile in its own palette (shared by all the formats; see below) |
 | `<name>_tex_animAA_frameFF.png` | texture-animation frames (flowing water, flickering torches, palette cycling…): the rectangle of the texture that animation AA changes, as it looks on the animation's FFth distinct frame (`_partN_` when it changes several rectangles) |
-| `<name>.blend` | with `--blend`: the model in Blender, with its texture animations playing |
+| `<name>.blend` | with `--formats blend`: the model in Blender, with its texture animations playing |
 | `preview.glb` | with `--preview`: the default state, textures included, for online previews |
 
 and a `manifest.tsv` listing every model (map number and name, state, polygon counts,
@@ -39,7 +40,7 @@ python fftrip.py "Final Fantasy Tactics.bin" -o fft_maps --only 1,56,85     # so
 python fftrip.py "Final Fantasy Tactics.bin.ecm" -o fft_maps                # ECM images work too
 python fftrip.py path/to/MAP -o fft_maps                                   # an extracted MAP folder
 python fftrip.py "Final Fantasy Tactics.cue" --dump files                  # copy the MAP folder out (+ lba.tsv)
-python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps --blend           # also .blend files
+python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps --formats gltf,blend  # also .blend files
 ```
 
 Inputs can be `.cue`, raw `.bin` (2352-byte sectors), `.iso`, `.bin.ecm` (decoded to a
@@ -60,8 +61,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--no-view-blockers` | keep the polygons the game hides from camera views they'd block in `map`, instead of in `map_view_blockers` (see below) |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
 | `--gltf-texture-animations` | put the texture animations in the `.gltf` (see below) |
-| `--no-gltf`, `--no-dae`, `--no-obj` | skip those formats |
-| `--blend` | also write a `.blend` per model, with the looping texture animations set up |
+| `--formats LIST` | what to write for each model, comma-separated: `gltf` (`.gltf` + `.bin`), `glb`, `dae`, `obj`, `blend` (made by Blender from the glTF; Blender is found on the PATH or through `BLENDER`); `none` for the textures only. Default: `gltf` (`--format` is the same option) |
 | `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
 | `--blend-pack` | pack the textures into the `.blend` files instead of referencing the PNGs |
 | `--dump files` | instead of ripping, copy the disc's MAP folder into `<out>/_dump/files/` with an `lba.tsv` (fftrip reads that folder like the disc), and stop |
@@ -80,7 +80,7 @@ texture), in which order the game shows them (`sequence`: which distinct frame e
 of the animation shows, with `playback` saying whether it loops, ping-pongs or waits for an
 event) and for how long (`frame_duration_60ths`, per step).
 
-With `--blend`, fftrip also makes a `.blend` of each model, in which all of its animations
+With `--formats blend`, fftrip also makes a `.blend` of each model, in which all of its animations
 are on a single timeline: press play (the viewport opens in Material Preview). The scene
 runs at 60 fps, the game's frame rate, so each frame lasts as long as in the game.
 
@@ -132,11 +132,13 @@ minute), then one per event (`texture animations 01, 02, 03, 04 (trigger)`, `mes
 animations, state 1 (event)`…), each with the looping ones still going and ending with a
 2-second pause on its last frame.
 
-fftrip makes the `.blend` files by running Blender in the background on the `.gltf` (if
-`fftrip.py` itself runs inside Blender's Python, or one where the `bpy` module is installed,
-it does it directly). The `.blend` references the PNGs next to it unless `--blend-pack`.
-With `--no-gltf`, the `.gltf` is only written for Blender to read and deleted afterwards
-(likewise a plain one, `_blend_source.gltf`, with `--gltf-texture-animations`).
+fftrip makes the `.blend` files by running Blender in the background on the `.gltf`, once for
+the whole run (if `fftrip.py` itself runs inside Blender's Python, or one where the `bpy`
+module is installed, it does it directly): `riplib/blend.py`, the same in every *rip script,
+imports and saves, and fftrip's `blend.py` adds the texture animations and the timeline in
+between. The `.blend` references the PNGs next to it unless `--blend-pack`. Without `gltf` in
+`--formats`, the `.gltf` is only written for Blender to read and deleted afterwards (likewise
+a plain one, `_blend_source.gltf`, with `--gltf-texture-animations`).
 
 ## Output layout
 
@@ -289,7 +291,7 @@ order = its rows in sector order; textures and meshes matched separately by size
 | `gltfanim.py` | texture animations in the glTF (`--gltf-texture-animations`) |
 | `export.py` | a ripped map as the riplib model (`riplib/model.py`), which `riplib/export.py` writes as glTF, COLLADA, OBJ and PNG |
 | `textures.py` | texture layout, colouring and texture animations (cropped frames) |
-| `blend.py` | `.blend` writer: runs inside Blender, imports the `.gltf`, animates the textures |
+| `blend.py` | hook of `riplib/blend.py` for the `.blend` files: runs inside Blender, after the `.gltf` is imported, and animates the textures |
 | `riplib/` | code shared by every *rip script (FF8rip, FF9rip, FFTrip, CvSotNrip, MGSrip, MPHDSrip, SotCrip, SC2rip; the same files in each): `discimage.py` + `ecm.py` read disc images (`.cue`/`.bin`/`.iso`/`.bin.ecm`), `ndsrom.py` DS ROMs; `model.py` is the model every ripper builds before writing files (nodes, meshes, skins, materials, animations), which `export.py` writes as glTF, GLB, COLLADA and OBJ |
 | `map_names.tsv` | map numbers → names |
 | `sorted_paths.txt` | the maps sorted into folders, for `--paths` |

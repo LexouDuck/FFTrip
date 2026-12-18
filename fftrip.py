@@ -3,8 +3,8 @@
 fftrip - batch ripper for the 3D maps of Final Fantasy Tactics (PS1).
 
 Reads the MAP directory of the disc (GNS index files, mesh files, texture files) and writes
-one folder per map with the map in glTF (.gltf + .bin), COLLADA (.dae) and Wavefront OBJ
-(.obj + .mtl), textures as PNG, plus a manifest.tsv. Other states of a map (night, other
+one folder per map with the map in glTF (.gltf + .bin; or the --formats asked for: .glb,
+COLLADA .dae, Wavefront .obj + .mtl, .blend), textures as PNG, plus a manifest.tsv. Other states of a map (night, other
 room arrangements, weather) that look different are written next to it with a suffix.
 
     python fftrip.py "Final Fantasy Tactics.cue" -o fft_maps
@@ -32,6 +32,7 @@ import views
 from fftmap import state_label, state_name
 from riplib import discimage
 from riplib import cli
+from riplib.blend import BlendJobs
 from riplib.log import Log
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -552,8 +553,8 @@ def playable(anims):
 
 
 def blend_job(folder, name, lay, anims, args, model, gltf=None):
-    """What blend.py needs to make <name>.blend: the glTF (`gltf` if given, to delete
-    afterwards) and the animations."""
+    """Queue <name>.blend for riplib/blend.py, with blend.py as its hook: from the glTF
+    (`gltf` if given, to delete afterwards) and the animations."""
     out = []
     for a in playable(anims):
         img = lay.images[a["image"]]
@@ -567,8 +568,9 @@ def blend_job(folder, name, lay, anims, args, model, gltf=None):
     included = {a["anim"] for a in out}
     groups = [g for g in trigger_groups(anims) if set(g) <= included]
     segments, mesh_keys = blend_timeline(model, out, groups)
-    return dict(gltf=os.path.abspath(gltf or blend[:-6] + ".gltf"), blend=blend, pack=args.blend_pack,
-                temp_gltf=bool(args.no_gltf or gltf), anims=out, segments=segments, mesh_keys=mesh_keys)
+    args.blends.add_gltf(gltf or blend[:-6] + ".gltf", blend, temp=bool("gltf" not in args.formats or gltf),
+                         hook=os.path.join(HERE, "blend.py"), pack=args.blend_pack, fps=60, anims=out,
+                         segments=segments, mesh_keys=mesh_keys)
 
 
 FIRST_SEGMENT = 600          # frames of looping animations before the first event
@@ -699,60 +701,6 @@ def blend_timeline(model, tex, groups):
     return segments, keys
 
 
-def find_blender(given=None):
-    """Path of a Blender executable: --blender, $BLENDER, `blender` on the PATH, or the usual
-    install places (newest version first)."""
-    import glob
-    import shutil
-    for c in (given, os.environ.get("BLENDER")):
-        if c:
-            return c
-    c = shutil.which("blender")
-    if c:
-        return c
-    pats = [r"C:\Program Files\Blender Foundation\Blender*\blender.exe",
-            r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe",
-            "/Applications/Blender*.app/Contents/MacOS/Blender",
-            os.path.expanduser("~/Applications/Blender*.app/Contents/MacOS/Blender"),
-            "/opt/blender*/blender", "/snap/bin/blender"]
-
-    def version(p):
-        return [int(x) for x in re.findall(r"\d+", p)] or [0]
-    found = [p for pat in pats for p in glob.glob(pat)]
-    return max(found, key=version) if found else None
-
-
-def make_blends(jobs, blender=None):
-    if not jobs:
-        return
-    print(f"writing {len(jobs)} .blend files")
-    try:
-        import bpy  # noqa: F401  (running inside Blender, or with the bpy module installed)
-    except ImportError:
-        bpy = None
-    if bpy is not None:
-        import blend
-        blend.run(jobs)
-        return
-    exe = find_blender(blender)
-    if not exe:
-        raise SystemExit("--blend needs Blender (3.4 or newer): put it on the PATH, set BLENDER, "
-                         "or give its path with --blender")
-    import json
-    import subprocess
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-        json.dump(jobs, f)
-    try:
-        r = subprocess.run([exe, "-b", "--factory-startup", "--python-exit-code", "1",
-                            "--python", os.path.join(HERE, "blend.py"), "--", f.name])
-    except OSError as e:
-        raise SystemExit(f"couldn't run Blender ({exe}): {e}")
-    finally:
-        os.remove(f.name)
-    if r.returncode:
-        raise SystemExit(f"Blender failed (exit code {r.returncode})")
-
-
 # --------------------------------------------------------------------------- main
 
 MANIFEST_COLS = ["folder", "file", "map", "name", "state", "textured_tris", "textured_quads",
@@ -793,7 +741,8 @@ def rip_map(source, gns_name, names, args, manifest):
             args.log.warn(f"{name}: no polygons, skipped")
             continue
         model, lay, used, stats = built
-        base, anims = textures.render(ts, lay, not args.no_tex_anim or args.blend or args.gltf_texture_animations)
+        base, anims = textures.render(ts, lay, not args.no_tex_anim or "blend" in args.formats
+                                      or args.gltf_texture_animations)
         for k, mat in model.materials.items():
             if k != "black":
                 mat["texture"] = base[k[1]]
@@ -826,7 +775,7 @@ def rip_map(source, gns_name, names, args, manifest):
             export.save_png(os.path.join(folder, f), crop)
         row["texanim_frames"] = len(frames)
         plain = None                     # the glTF to make the .blend from
-        if not args.no_gltf and args.gltf_texture_animations:
+        if "gltf" in args.formats and args.gltf_texture_animations:
             tex = playable(anims)
             included = {a["anim"] for a in tex}
             clips = gltf_clips(model, tex, [g for g in trigger_groups(anims) if set(g) <= included])
@@ -835,18 +784,20 @@ def rip_map(source, gns_name, names, args, manifest):
             split = gltfanim.split_model(model, base, tex, clips, sheet)
             export.write_textures(folder, split)
             export.write_gltf(folder, split)
-            if args.blend:
+            if "blend" in args.formats:
                 plain = os.path.join(folder, f"{name}_blend_source.gltf")
                 export.write_gltf(folder, model, plain)
-        elif not args.no_gltf or args.blend:
+        elif "gltf" in args.formats or "blend" in args.formats:
             export.write_gltf(folder, model)
+        if "glb" in args.formats:
+            export.write_glb_file(folder, model)
         if args.preview and written == 0:
             export.write_glb(os.path.join(folder, "preview.glb"), model)
-        if args.blend:
-            args.blend_jobs.append(blend_job(folder, name, lay, anims, args, model, plain))
-        if not args.no_dae:
+        if "blend" in args.formats:
+            blend_job(folder, name, lay, anims, args, model, plain)
+        if "dae" in args.formats:
             export.write_dae(folder, model)
-        if not args.no_obj:
+        if "obj" in args.formats:
             export.write_obj(folder, model, f"MAP{num:03d} {title} - {state_label(state)}")
         if args.verbose:
             row["note"] = f"stored normals turned around: {stats['normals_turned']}"
@@ -893,13 +844,8 @@ def main():
                     help="put the texture animations in the .gltf, with the KHR_texture_transform and "
                          "KHR_animation_pointer extensions (few programs play them; the others show "
                          "the model as without this)")
-    ap.add_argument("--no-gltf", action="store_true")
-    ap.add_argument("--no-dae", action="store_true")
-    ap.add_argument("--no-obj", action="store_true")
-    ap.add_argument("--blend", action="store_true",
-                    help="also write a .blend per model, with the looping texture animations "
-                         "set up (needs Blender 3.4+)")
-    ap.add_argument("--blender", metavar="PATH", help="Blender executable to use for --blend")
+    cli.add_formats(ap)
+    ap.add_argument("--blender", metavar="PATH", help="Blender executable to use for --formats blend")
     ap.add_argument("--blend-pack", action="store_true", help="pack the textures into the .blend files")
     cli.add_dump(ap, DUMPS)
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -921,7 +867,8 @@ def main():
             raise SystemExit(f"{args.input}: no MAP*.GNS files found")
         os.makedirs(args.out, exist_ok=True)
         manifest, total = [], 0
-        args.blend_jobs = []
+        args.formats = cli.formats(args)
+        args.blends = BlendJobs(args.blender, tmp, args.log.info)
         args.folders = load_paths(args.paths) if args.paths else {}
         for g in gns_list:
             num = int(re.sub(r"\D", "", g[:-4]) or 0)
@@ -933,7 +880,7 @@ def main():
             w.writeheader()
             w.writerows(manifest)
         source.close()
-        make_blends(args.blend_jobs, args.blender)
+        args.log.warnings += args.blends.run()
         args.log.done(args.out)
 
 

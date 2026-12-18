@@ -1,14 +1,10 @@
 """
-.blend output for fftrip: imports a ripped .gltf into Blender, adds the map's texture
-animations (water, waterfalls, torches, palette cycling, event ones) to its materials, puts
-them and the animated meshes' animations on one timeline, then saves a .blend next to it.
-Runs inside Blender (3.4 or newer), either as the bpy module or as
-
-    blender -b --factory-startup --python blend.py -- jobs.json
-
-which fftrip.py does by itself with --blend. jobs.json is a list of
-    {gltf, blend, pack, temp_gltf,
-     anims: [{texture, anim, prop, kind, playback, looping, targets: [{rect, files}], seq, duration}],
+fftrip's hook for riplib/blend.py (the .blend files of --formats blend): after Blender imported
+a ripped map's .gltf, adds the map's texture animations (water, waterfalls, torches, palette
+cycling, event ones) to its materials and puts them and the animated meshes' animations on
+one timeline; riplib/blend.py then saves the .blend next to it. Runs inside Blender (3.4 or
+newer). A job holds, besides riplib/blend.py's own keys:
+    {anims: [{texture, anim, prop, kind, playback, looping, targets: [{rect, files}], seq, duration}],
      segments: [{name, start, length, tex, mesh}],
      mesh_keys: [{object, path, frames, values}]}
 where `texture` is the base PNG of the material(s) to animate, each target a rectangle
@@ -22,9 +18,7 @@ animations listed in `tex` or the mesh animation state `mesh`), each marked by a
 marker; `mesh_keys` the keys of the animated meshes' empties over the whole timeline, in
 Blender's axes.
 """
-import json
 import os
-import sys
 
 FPS = 60
 
@@ -232,40 +226,9 @@ def _timeline(bpy, objects, anims, segments, mesh_keys):
     return total
 
 
-def _frame_view(bpy):
-    """Material preview, looking at the whole map."""
-    import mathutils
-    pts = [o.matrix_world @ mathutils.Vector(c) for o in bpy.data.objects if o.type == "MESH"
-           for c in o.bound_box]
-    if not pts:
-        return
-    lo = mathutils.Vector([min(p[i] for p in pts) for i in range(3)])
-    hi = mathutils.Vector([max(p[i] for p in pts) for i in range(3)])
-    for screen in bpy.data.screens:
-        for area in screen.areas:
-            if area.type != "VIEW_3D":
-                continue
-            for space in area.spaces:
-                if space.type == "VIEW_3D":
-                    space.shading.type = "MATERIAL"
-                    space.clip_end = max(space.clip_end, (hi - lo).length * 10)
-                    r = space.region_3d
-                    r.view_location = (lo + hi) / 2
-                    r.view_distance = (hi - lo).length * 1.2
-
-
-def make_blend(job):
-    import bpy
-    bpy.ops.wm.read_factory_settings(use_empty=False)
-    for coll in (bpy.data.objects, bpy.data.meshes, bpy.data.materials, bpy.data.cameras,
-                 bpy.data.lights, bpy.data.images):
-        for item in list(coll):
-            coll.remove(item)
-    bpy.context.scene.render.fps = FPS     # before importing: the glTF's animations are in seconds
-    try:
-        bpy.ops.import_scene.gltf(filepath=job["gltf"], import_pack_images=False)
-    except TypeError:                      # Blender < 3.6 has no such option and doesn't pack
-        bpy.ops.import_scene.gltf(filepath=job["gltf"])
+def fixup(bpy, job):
+    """riplib/blend.py's hook, after it imported the glTF: the texture animations and the
+    timeline."""
     folder = os.path.dirname(os.path.abspath(job["blend"]))
 
     def load_sheet(files, name):
@@ -298,33 +261,3 @@ def make_blend(job):
     scene.render.fps = FPS
     if total:
         scene.frame_start, scene.frame_end = 0, total
-    scene.frame_set(0)
-    _frame_view(bpy)
-    for img in bpy.data.images:
-        if img.source in ("FILE", "SEQUENCE") and img.filepath:
-            if job.get("pack"):
-                img.pack()
-            else:
-                img.filepath = "//" + os.path.relpath(bpy.path.abspath(img.filepath), folder).replace(os.sep, "/")
-    # replacing a file makes Blender keep the old one as .blend1: remove it first
-    out = os.path.abspath(job["blend"])
-    for f in (out, out + "1"):
-        if os.path.exists(f):
-            os.remove(f)
-    bpy.ops.wm.save_as_mainfile(filepath=out, compress=True)
-    if job.get("temp_gltf"):
-        for f in (job["gltf"], job["gltf"][:-5] + ".bin"):
-            if os.path.exists(f):
-                os.remove(f)
-
-
-def run(jobs, log=print):
-    for n, job in enumerate(jobs, 1):
-        make_blend(job)
-        log(f"  [{n}/{len(jobs)}] {os.path.basename(job['blend'])}")
-
-
-if __name__ == "__main__":
-    args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
-    with open(args[0], encoding="utf-8") as f:
-        run(json.load(f), log=lambda s: print(s, flush=True))

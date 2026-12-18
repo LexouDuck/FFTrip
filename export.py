@@ -154,6 +154,11 @@ def write_glb(path, model):
                       name=os.path.basename(path)[:-4])
 
 
+def write_glb_file(folder, model):
+    """<name>.glb (--formats glb), referencing the textures as the PNGs next to it."""
+    rexport.write_glb(folder, to_model(model))
+
+
 def write_obj(folder, model, comment=""):
     rexport.write_obj(folder, to_model(model, animations=False), comment=comment)
 
