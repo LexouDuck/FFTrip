@@ -57,6 +57,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--no-view-blockers` | keep the polygons the game hides from camera views they'd block in `map`, instead of in `map_view_blockers` (see below) |
 | `--no-tex-anim` | don't write texture-animation frame PNGs |
 | `--gltf-texture-animations` | put the texture animations in the `.gltf` (see below) |
+| `--fps N` | play the animations (mesh parts, textures) at N frames per second (default: 60, the game's) |
 | `--formats LIST` | what to write for each model, comma-separated: `gltf` (`.gltf` + `.bin`), `glb`, `dae`, `obj`, `blend` (made by Blender from the glTF, see `--blender`); `none` for the textures only. Default: `gltf` (`--format` is the same option) |
 | `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
 | `--tmp DIR` | folder for temporary files (decoded `.ecm` disc images, Blender's job lists...; default: the system's temporary folder) |
@@ -80,7 +81,8 @@ event) and for how long (`frame_duration_60ths`, per step).
 
 With `--formats blend`, fftrip also makes a `.blend` of each model, in which all of its animations
 are on a single timeline: press play (the viewport opens in Material Preview). The scene
-runs at 60 fps, the game's frame rate, so each frame lasts as long as in the game.
+runs at 60 fps, the game's frame rate, so each frame lasts as long as in the game (`--fps N`:
+the same frames, at N per second).
 
 The timeline starts with the looping animations (water, torches, palette cycling, the
 windmill in MAP103…), for up to 10 seconds. Then come the animations that the game plays

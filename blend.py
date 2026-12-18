@@ -258,6 +258,6 @@ def fixup(bpy, job):
     total = _timeline(bpy, [o for o in bpy.data.objects if o.type == "MESH"], job["anims"],
                       job.get("segments", []), job.get("mesh_keys", []))
     scene = bpy.context.scene
-    scene.render.fps = FPS
+    scene.render.fps = int(round(job.get("fps") or FPS))     # --fps: the same frames, played faster or slower
     if total:
         scene.frame_start, scene.frame_end = 0, total

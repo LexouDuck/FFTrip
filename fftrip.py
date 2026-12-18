@@ -569,7 +569,7 @@ def blend_job(folder, name, lay, anims, args, model, gltf=None):
     groups = [g for g in trigger_groups(anims) if set(g) <= included]
     segments, mesh_keys = blend_timeline(model, out, groups)
     args.blends.add_gltf(gltf or blend[:-6] + ".gltf", blend, temp=bool("gltf" not in args.formats or gltf),
-                         hook=os.path.join(HERE, "blend.py"), pack=args.blend_pack, fps=60, anims=out,
+                         hook=os.path.join(HERE, "blend.py"), pack=args.blend_pack, fps=args.fps or 60, anims=out,
                          segments=segments, mesh_keys=mesh_keys)
 
 
@@ -844,6 +844,7 @@ def main():
                     help="put the texture animations in the .gltf, with the KHR_texture_transform and "
                          "KHR_animation_pointer extensions (few programs play them; the others show "
                          "the model as without this)")
+    cli.add_fps(ap, "60, the game's")
     cli.add_formats(ap)
     cli.add_blender(ap, "Blender 3.4 or newer")
     cli.add_tmp(ap)
@@ -871,6 +872,7 @@ def main():
             os.makedirs(args.out, exist_ok=True)
         manifest, total = [], 0
         args.formats = cli.formats(args)
+        export.ADJUST = lambda m: cli.adjust(args, m)
         args.blends = BlendJobs(args.blender, tmp, args.log.info)
         args.folders = load_paths(args.paths) if args.paths else {}
         for g in gns_list:

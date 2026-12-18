@@ -19,6 +19,7 @@ from riplib import export as rexport
 from riplib import model as rm
 
 GENERATOR = "fftrip"
+ADJUST = None       # applied to every riplib model made here: fftrip sets it to riplib.cli.adjust (--fps...)
 
 
 class Ripped:
@@ -131,7 +132,7 @@ def to_model(model, animations=True):
             chans.append(rm.Channel(mats[k], "uv_offset", t / 60.0, offsets, "STEP"))
         if chans:
             out.animations.append(rm.Animation(anim["name"], chans, fps=60, frames=anim["frames"]))
-    return out
+    return ADJUST(out) if ADJUST else out
 
 
 # --------------------------------------------------------------------------- writers (riplib)
