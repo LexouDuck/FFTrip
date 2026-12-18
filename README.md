@@ -61,6 +61,7 @@ temporary `.bin` first, which needs as much free space as the `.bin`), or the di
 | `--blender PATH` | the Blender executable to use (default: `$BLENDER`, `blender` on the PATH, or the usual install folders) |
 | `--blend-pack` | pack the textures into the `.blend` files instead of referencing the PNGs |
 | `--dump files` | instead of ripping, copy the disc's MAP folder into `<out>/_dump/files/` with an `lba.tsv` (fftrip reads that folder like the disc), and stop |
+| `--list` | list the maps and states that would be ripped (file name, MAPnnn and state), write nothing and stop |
 | `-v` | note in the manifest how many stored normals were turned around (see below) |
 
 ### Texture animations and `.blend` files

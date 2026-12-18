@@ -11,6 +11,7 @@ room arrangements, weather) that look different are written next to it with a su
     python fftrip.py "Final Fantasy Tactics.bin" -o fft_maps --only 1,56
     python fftrip.py path/to/MAP -o fft_maps                 # an extracted MAP folder
     python fftrip.py "Final Fantasy Tactics.cue" --dump files # just copy the MAP folder out
+    python fftrip.py "Final Fantasy Tactics.cue" --list       # what would be ripped
 """
 import argparse
 import csv
@@ -727,6 +728,11 @@ def rip_map(source, gns_name, names, args, manifest):
     states = m.states()
     if args.states == "default":
         states = states[:1]
+    if args.list:                        # (states that turn out to look the same are listed too)
+        for state in states:
+            args.log.listed(folder_name + state_name(state), f"MAP{num:03d}{state_name(state)}",
+                            state_label(state))
+        return len(states)
     done, written = {}, 0
     for state in states:
         st = m.build_state(state)
@@ -843,6 +849,7 @@ def main():
     ap.add_argument("--blender", metavar="PATH", help="Blender executable to use for --formats blend")
     ap.add_argument("--blend-pack", action="store_true", help="pack the textures into the .blend files")
     cli.add_dump(ap, DUMPS)
+    cli.add_list(ap)
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     args.log = Log(verbose=args.verbose)
@@ -860,7 +867,8 @@ def main():
         gns_list = source.gns_files()
         if not gns_list:
             raise SystemExit(f"{args.input}: no MAP*.GNS files found")
-        os.makedirs(args.out, exist_ok=True)
+        if not args.list:
+            os.makedirs(args.out, exist_ok=True)
         manifest, total = [], 0
         args.formats = cli.formats(args)
         args.blends = BlendJobs(args.blender, tmp, args.log.info)
@@ -870,6 +878,10 @@ def main():
             if only is not None and num not in only:
                 continue
             total += rip_map(source, g, names, args, manifest)
+        if args.list:
+            source.close()
+            args.log.listed_done()
+            return
         with open(os.path.join(args.out, "manifest.tsv"), "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, MANIFEST_COLS, delimiter="\t", lineterminator="\n")
             w.writeheader()
